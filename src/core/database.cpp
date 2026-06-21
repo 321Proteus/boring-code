@@ -102,6 +102,11 @@ BCModule* BCObjectStore::get_module_by_addr(BCAddr address) const {
     return nullptr;
 }
 
+
+BCModule* BCObjectStore::get_module_for_obj(const BCObject& object) const {
+    return get_module_by_addr(object.primary_addr());
+}
+
 BCInsertionResult BCObjectStore::insert_basic_block(BCAddr address) {
 
     auto it = basic_blocks_addrs_.find(address);
@@ -218,7 +223,7 @@ void BCDatabase::find_hot_cold_blocks(BCStatusViewModel& sv) {
 
     std::unordered_map<BCObjectId, uint32_t> trace_freqs;
     trace_freqs.reserve(store.basic_blocks().size() + store.blocks().size() + store.loops().size());
-    for (TraceStep step : trace.steps) {
+    for (BCTraceStep step : trace.steps) {
         std::visit(Overload {
             [&](BCObjectId blk_id) {
                 trace_freqs[blk_id]++;

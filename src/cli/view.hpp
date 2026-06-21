@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/database.hpp"
 #include "core/view.hpp"
 
 class ConsoleViewModel :
@@ -10,7 +11,7 @@ class ConsoleViewModel :
 private:
     BCJob job;
 public:
-    void show_trace(std::shared_ptr<std::vector<BCTraceEntry>> trace) const;
+    void show_trace(const BCDatabase* db) const;
 
     void show_details(const BCBlock& block) const;
     void show_details(const BCBasicBlock& bb) const;

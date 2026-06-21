@@ -36,6 +36,7 @@ public:
     BCObject*           get(BCObjectId id) const;
     BCBasicBlock*       get_bb_by_addr(BCAddr address) const;
     BCModule*           get_module_by_addr(BCAddr address) const;
+    BCModule*           get_module_for_obj(const BCObject& object) const;
     BCObject*           get_by_name(const std::string& name) const;
 
     BCInsertionResult   insert_basic_block(BCAddr addr);

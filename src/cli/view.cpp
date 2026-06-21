@@ -53,7 +53,7 @@ void ConsoleViewModel::show_details(const BCLoop& loop) const {
         std::cout << '\t' << el->name << '\n';
 }
 
-void ConsoleViewModel::show_trace(std::shared_ptr<std::vector<BCTraceEntry>> trace) const {
+void ConsoleViewModel::show_trace(const BCDatabase* db) const {
     
 }
 

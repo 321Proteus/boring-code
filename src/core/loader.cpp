@@ -147,8 +147,8 @@ BCTrace build_chains(BCDatabase& db, const BCTrace& input, BCStatusViewModel& sv
             BCObjectId dst = targets.begin()->first;
             if (src == dst) continue;
             if (db.prev_map[dst].size() == 1) {
-                auto src_bbl = db.store.get(src)->get_code_addrs().front();
-                auto dst_bbl = db.store.get(dst)->get_code_addrs().front();
+                BCAddr src_bbl = db.store.get(src)->primary_addr();
+                BCAddr dst_bbl = db.store.get(dst)->primary_addr();
                 if (db.store.get_module_by_addr(src_bbl) == db.store.get_module_by_addr(dst_bbl))
                     glue[src] = dst;
             }
@@ -382,7 +382,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
     std::ofstream out("final_timeline.txt");
     
-    for (const TraceStep& s : t3.steps) {
+    for (const BCTraceStep& s : t3.steps) {
         std::visit(Overload {
             [&](BCObjectId id) {
                 out << db.store.get(id)->name << '\n';

@@ -2,15 +2,7 @@
 
 #include "object.hpp"
 #include <cstdint>
-#include <memory>
 #include <string>
-#include <vector>
-
-typedef struct {
-    BCObjectId id;
-    std::string name;
-    std::string module;
-} BCTraceEntry;
 
 typedef struct {
     std::string name;
@@ -39,6 +31,5 @@ class BCDatabase;  // Forward declaration
 // TODO: work on this
 class BCTraceViewModel {
 public:
-    static std::shared_ptr<std::vector<BCTraceEntry>> precompute_trace(const BCDatabase& db, BCStatusViewModel& sv);
-    virtual void show_trace(std::shared_ptr<std::vector<BCTraceEntry>> trace) const = 0;
+    virtual void show_trace(const BCDatabase* db) const = 0;
 };

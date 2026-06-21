@@ -142,7 +142,7 @@ public:
                     std::cout << "End of database\n";
                     break;
                 } else {
-                    TraceStep step = db->trace.steps[offset];
+                    BCTraceStep step = db->trace.steps[offset];
                     std::visit(Overload {
                         [&](BCObjectId id) {
                             std::cout << offset << '\t' << db->store.get(id)->name << '\n';

@@ -29,3 +29,15 @@ std::vector<BCAddr> BCLoop::get_code_addrs() const {
     }
     return addrs;
 }
+
+BCAddr BCBasicBlock::primary_addr() const {
+    return address;
+}
+
+BCAddr BCBlock::primary_addr() const {
+    return members.front()->primary_addr();
+}
+
+BCAddr BCLoop::primary_addr() const {
+    return body.front()->primary_addr();
+}

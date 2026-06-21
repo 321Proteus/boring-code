@@ -13,9 +13,9 @@ enum class BCFileType {
 const int MAX_LOOP_SIZE         = 25;
 const int MIN_LOOP_THRESHOLD    = 15;
 
-using TraceStep = std::variant<BCObjectId, BCLoopInstance>;
+using BCTraceStep = std::variant<BCObjectId, BCLoopInstance>;
 
-inline BCObjectId get_id(const TraceStep& step) {
+inline BCObjectId get_id(const BCTraceStep& step) {
     return std::visit(Overload {
         [&](BCObjectId blk_id) { return blk_id; },
         [&](const BCLoopInstance& li) { return li.full_id(); }
@@ -24,7 +24,7 @@ inline BCObjectId get_id(const TraceStep& step) {
 
 class BCTrace {
 public:
-    std::vector<TraceStep> steps;
+    std::vector<BCTraceStep> steps;
 
     size_t size() const { return steps.size(); }
 

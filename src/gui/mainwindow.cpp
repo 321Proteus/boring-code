@@ -195,20 +195,20 @@ void MainWindow::loadTraceAsync(QString path) {
     connect(worker_thread, &QThread::started,
         worker, &BCWorker::load_trace);
 
-    connect(worker, &BCWorker::traceReady,
-    this, [this](std::shared_ptr<std::vector<BCTraceEntry>> trace) {
-        session.trace_view->show_trace(trace);
-        connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,
-                this, &MainWindow::onSelectionChanged);
-    });
 
     connect(worker, &BCWorker::finished,
         worker_thread, [this, timer]() {
+
             std::cout << "Worker thread quit peacefully after " << timer.elapsed() << " miliseconds" << std::endl;
             ui->ProgressBar->setValue(0);
             ui->ProgressText->setText("Idle");
-            worker_thread->quit();  
-        } );
+
+            session.trace_view->show_trace(session.database.get());
+            connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,
+                    this, &MainWindow::onSelectionChanged);
+
+            worker_thread->quit();
+        });
 
     connect(worker_thread, &QThread::finished,
         worker, &QObject::deleteLater);

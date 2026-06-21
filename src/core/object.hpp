@@ -61,6 +61,7 @@ public:
     BCObject(BCObjectId id, const std::string& name)
         : id(id), name(name) {}
 
+    virtual BCAddr primary_addr() const = 0;
     virtual std::vector<BCAddr> get_code_addrs() const = 0;
     virtual void dispatch_details(const BCDetailsViewModel& vm) const = 0;
 
@@ -78,8 +79,9 @@ public:
     BCBlock(BCObjectId id, std::vector<BCObject*> members)
         : BCObject(id, "BLK_" + std::to_string(id.index())), members(std::move(members)) {}
 
-    std::vector<BCAddr> get_code_addrs() const;
-    void dispatch_details(const BCDetailsViewModel& vm) const;
+    BCAddr primary_addr() const override;
+    std::vector<BCAddr> get_code_addrs() const override;
+    void dispatch_details(const BCDetailsViewModel& vm) const override;
 
 };
 
@@ -89,8 +91,9 @@ public:
     BCBasicBlock(BCObjectId id, BCAddr address)
         : BCObject(id, to_hex(address)), address(address) {}
 
-    std::vector<BCAddr> get_code_addrs() const;
-    void dispatch_details(const BCDetailsViewModel& vm) const;
+    BCAddr primary_addr() const override;
+    std::vector<BCAddr> get_code_addrs() const override;
+    void dispatch_details(const BCDetailsViewModel& vm) const override;
 
 };
 struct BCLoop : public BCObject {
@@ -102,8 +105,9 @@ public:
     BCLoop(BCObjectId id, Iterator begin, Iterator end)
         : BCObject(id, "LOOP_" + std::to_string(id.index())), raw_body(begin, end) {}
 
-    std::vector<BCAddr> get_code_addrs() const;
-    void dispatch_details(const BCDetailsViewModel& vm) const;
+    BCAddr primary_addr() const override;
+    std::vector<BCAddr> get_code_addrs() const override;
+    void dispatch_details(const BCDetailsViewModel& vm) const override;
     
 };
 

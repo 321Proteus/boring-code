@@ -24,7 +24,6 @@ set(CORE_SOURCES
     core/overload.hpp
 
     core/view.hpp
-    core/view.cpp
     
     data/provider.hpp
     data/provider.cpp
