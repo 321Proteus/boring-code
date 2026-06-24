@@ -76,8 +76,8 @@ public:
 
     RankedValue<uint32_t> instr_count;
 
-    BCBlock(BCObjectId id, std::vector<BCObject*> members)
-        : BCObject(id, "BLK_" + std::to_string(id.index())), members(std::move(members)) {}
+    BCBlock(BCObjectId id, const std::string& name, std::vector<BCObject*> members)
+        : BCObject(id, name), members(std::move(members)) {}
 
     BCAddr primary_addr() const override;
     std::vector<BCAddr> get_code_addrs() const override;
@@ -88,8 +88,8 @@ public:
 class BCBasicBlock : public BCObject {
 public:
     BCAddr address;
-    BCBasicBlock(BCObjectId id, BCAddr address)
-        : BCObject(id, to_hex(address)), address(address) {}
+    BCBasicBlock(BCObjectId id, const std::string& name, BCAddr address)
+        : BCObject(id, name), address(address) {}
 
     BCAddr primary_addr() const override;
     std::vector<BCAddr> get_code_addrs() const override;
@@ -102,8 +102,8 @@ public:
     std::vector<BCObjectId> raw_body;
 
     template<typename Iterator>
-    BCLoop(BCObjectId id, Iterator begin, Iterator end)
-        : BCObject(id, "LOOP_" + std::to_string(id.index())), raw_body(begin, end) {}
+    BCLoop(BCObjectId id, const std::string& name, Iterator begin, Iterator end)
+        : BCObject(id, name), raw_body(begin, end) {}
 
     BCAddr primary_addr() const override;
     std::vector<BCAddr> get_code_addrs() const override;

@@ -181,7 +181,7 @@ BCTrace build_chains(BCDatabase& db, const BCTrace& input, BCStatusViewModel& sv
 
             members.push_back(db.store.get(curr));
 
-            auto res = db.store.insert_block(members);
+            auto res = db.store.insert_block("", members);
             blk_starts[src] = res.id;
 
             new_blocks++;
@@ -240,7 +240,7 @@ BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
                 instances_found++;
                 total_its += (ic - 1);
                 if (ic >= MIN_LOOP_THRESHOLD) {
-                    auto res = db.store.insert_loop(data+is, data+is+s);
+                    auto res = db.store.insert_loop("", data+is, data+is+s);
                     stage.push_loop(res.id, ic);
                     if (res.created) {
                         loop_id++;
@@ -295,7 +295,6 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     Header hdr; f.read(reinterpret_cast<char*>(&hdr), sizeof(Header));
 
     BCDatabase db;
-    db.crc_hash = hdr.hash;
 
     uint64_t total_size = fsize - (uint64_t)f.tellg();
     std::vector<char> buffer(total_size);
@@ -323,7 +322,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 while (eh.count--) {
                     const bc_block_trace_t* bb = reinterpret_cast<const bc_block_trace_t*>(ptr);
                     BCAddr addr = (BCAddr)bb->pc_low | ((BCAddr)bb->pc_mid << 32);
-                    BCInsertionResult r = db.store.insert_basic_block(addr);
+                    BCInsertionResult r = db.store.insert_basic_block("", addr);
                     raw_data.push_object(r.id);
                     ptr += sizeof(bc_block_trace_t);
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <sqlite3.h>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -107,15 +108,16 @@ BCModule* BCObjectStore::get_module_for_obj(const BCObject& object) const {
     return get_module_by_addr(object.primary_addr());
 }
 
-BCInsertionResult BCObjectStore::insert_basic_block(BCAddr address) {
+BCInsertionResult BCObjectStore::insert_basic_block(const std::string& name, BCAddr address) {
 
     auto it = basic_blocks_addrs_.find(address);
     if (it != basic_blocks_addrs_.end()) return { { it->second, BCObjectType::BasicBlock }, false };
 
     BCObjectId id = { next_bbl_id_++, BCObjectType::BasicBlock };
+    std::string bb_name = (name == "") ? to_hex(address) : name;
 
-    std::unique_ptr<BCBasicBlock> obj = std::make_unique<BCBasicBlock>(id, address);
-    names_[obj.get()->name] = id;
+    std::unique_ptr<BCBasicBlock> obj = std::make_unique<BCBasicBlock>(id, bb_name, address);
+    names_[bb_name] = id;
     basic_blocks_.push_back(std::move(obj));
     basic_blocks_addrs_[address] = id.index();
 
@@ -123,12 +125,13 @@ BCInsertionResult BCObjectStore::insert_basic_block(BCAddr address) {
 
 }
 
-BCInsertionResult BCObjectStore::insert_block(std::vector<BCObject*> members) {
+BCInsertionResult BCObjectStore::insert_block(const std::string& name, std::vector<BCObject*> members) {
 
     BCObjectId id = { next_block_id_++, BCObjectType::Block };
+    std::string block_name = (name == "") ? "BLK_" + std::to_string(id.index()) : name;
 
-    std::unique_ptr<BCBlock> obj = std::make_unique<BCBlock>(id, members);
-    names_[obj.get()->name] = id;
+    std::unique_ptr<BCBlock> obj = std::make_unique<BCBlock>(id, block_name, members);
+    names_[block_name] = id;
     blocks_.push_back(std::move(obj));
     
     return { id, true };

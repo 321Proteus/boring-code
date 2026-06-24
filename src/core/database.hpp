@@ -11,7 +11,7 @@
 #include "object.hpp"
 #include "loader.hpp"
 #include "view.hpp"
-#include "util/hash.h"
+#include "util/hash.hpp"
 
 class BCBlock;
 
@@ -39,12 +39,12 @@ public:
     BCModule*           get_module_for_obj(const BCObject& object) const;
     BCObject*           get_by_name(const std::string& name) const;
 
-    BCInsertionResult   insert_basic_block(BCAddr addr);
-    BCInsertionResult   insert_block(const std::vector<BCObject*> members);
+    BCInsertionResult   insert_basic_block(const std::string& name, BCAddr addr);
+    BCInsertionResult   insert_block(const std::string& name, const std::vector<BCObject*> members);
     BCInsertionResult   insert_module(uint32_t id, BCAddr start, BCAddr end, const std::string& name, const std::string& path);
 
     template <typename Iterator>
-    BCInsertionResult insert_loop(Iterator begin, Iterator end) {
+    BCInsertionResult insert_loop(const std::string& name, Iterator begin, Iterator end) {
 
         uint64_t h = hash_window(begin, end);
         
@@ -59,13 +59,14 @@ public:
         }
 
         BCObjectId id = { next_loop_id_++, BCObjectType::Loop };
+        std::string loop_name = (name == "") ? "LOOP_" + std::to_string(id.index()) : name;
 
-        std::unique_ptr<BCLoop> obj = std::make_unique<BCLoop>(id, begin, end);
+        std::unique_ptr<BCLoop> obj = std::make_unique<BCLoop>(id, loop_name, begin, end);
         for (BCObjectId r : obj.get()->raw_body) {
             obj->body.push_back(get(r));
         }
 
-        names_[obj.get()->name] = id;
+        names_[loop_name] = id;
         loops_.push_back(std::move(obj));
         loop_hashes_[h].push_back(id.index());
 

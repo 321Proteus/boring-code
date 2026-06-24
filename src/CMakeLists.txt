@@ -16,6 +16,7 @@ set(CORE_SOURCES
     core/database.cpp
     core/database.hpp
     core/format.h
+    core/util/hash.cpp
 
     core/loader.cpp
     core/loader.hpp
