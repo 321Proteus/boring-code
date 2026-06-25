@@ -144,7 +144,7 @@ void QtViewModel::show_details(const BCLoop& loop) const {
 
 }
 
-void QtViewModel::show_trace(const BCDatabase* db) const {
+void QtViewModel::show_trace(BCDatabase* db) const {
     auto model = new TraceModel(db, ui.trace_view);
     ui.trace_view->setModel(model);
 }

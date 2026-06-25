@@ -160,6 +160,12 @@ BCInsertionResult BCObjectStore::insert_module(uint32_t index, BCAddr start, BCA
 
 }
 
+void BCObjectStore::rename(const std::string& old_name, const std::string& new_name) {
+    names_[new_name] = names_[old_name];
+    get(names_[new_name])->name = new_name;
+    names_.erase(old_name);
+}
+
 void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
 
     map_successors(*this, flatten(this->trace, false), sv);

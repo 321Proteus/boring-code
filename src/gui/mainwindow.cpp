@@ -22,6 +22,8 @@
 #include <QAbstractItemModel>
 #include <QClipboard>
 #include <QShortcut>
+#include <qabstractitemmodel.h>
+#include <qaction.h>
 #include <string>
 #include <vector>
 #include <zlib.h>
@@ -35,6 +37,10 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     
     ui->TraceView->setSelectionMode(QAbstractItemView::ContiguousSelection);
     ui->TraceView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    ui->TraceView->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    connect(ui->TraceView, &QTableView::customContextMenuRequested, 
+        this, &MainWindow::onTraceContextMenu);
 
     ui->CodeView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     ui->CodeView->setSelectionBehavior(QAbstractItemView::SelectItems);
@@ -219,4 +225,27 @@ void MainWindow::loadTraceAsync(QString path) {
         worker_thread, &QObject::deleteLater);
 
     worker_thread->start();
+}
+
+void MainWindow::onTraceContextMenu(const QPoint& pos) {
+
+    QModelIndex index = ui->TraceView->indexAt(pos);
+    if (!index.isValid()) return;
+
+    QMenu contextMenu(tr("TraceStep menu"), this);
+    QAction actionRename(tr("Rename object"), this);
+
+    contextMenu.addAction(&actionRename);
+
+    int row = index.row();
+
+    connect(&actionRename, &QAction::triggered, this, [this, row]() {
+        qDebug() << "Edycja wiersza" << row;
+        QModelIndex target = ui->TraceView->model()->index(row, 0);
+        ui->TraceView->setCurrentIndex(target);
+        ui->TraceView->edit(target);
+    });
+
+    contextMenu.exec(ui->TraceView->viewport()->mapToGlobal(pos));
+
 }

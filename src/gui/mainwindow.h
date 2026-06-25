@@ -27,6 +27,7 @@ private:
 
 private slots:
     void onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected);
+    void onTraceContextMenu(const QPoint& pos);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;

@@ -79,6 +79,8 @@ public:
     auto const& loops() const { return loops_; };
     auto const& modules() const { return modules_; };
 
+    void rename(const std::string& old_name, const std::string& new_name);
+
 private:
     std::vector<std::unique_ptr<BCBasicBlock>>  basic_blocks_;
     std::vector<std::unique_ptr<BCBlock>>       blocks_;

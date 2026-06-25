@@ -28,7 +28,7 @@ public:
 
     QtViewModel(const QtUI& ui) : ui(ui) {}
 
-    void show_trace(const BCDatabase* db) const;
+    void show_trace(BCDatabase* db) const;
 
     void show_details(const BCBlock& block) const;
     void show_details(const BCBasicBlock& bb) const;

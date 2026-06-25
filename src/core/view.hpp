@@ -31,5 +31,5 @@ class BCDatabase;  // Forward declaration
 // TODO: work on this
 class BCTraceViewModel {
 public:
-    virtual void show_trace(const BCDatabase* db) const = 0;
+    virtual void show_trace(BCDatabase* db) const = 0;
 };
