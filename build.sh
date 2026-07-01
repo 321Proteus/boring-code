@@ -14,7 +14,10 @@ if [[ "$2" == "--rebuild" ]]; then
     rm -rf build/$PRESET
 fi
 
-cmake --preset $PRESET -DDynamoRIO_DIR=/opt/drio/cmake
+DYNAMORIO_PATH=/opt/dynamorio/cmake
+DRMEMORY_PATH=/opt/drmemory/drmf
+
+cmake --preset $PRESET -DDynamoRIO_DIR=$DYNAMORIO_PATH -DDrMemoryFramework_DIR=$DRMEMORY_PATH
 cmake --build build/$PRESET --parallel $(nproc)
 
 echo "Updating .clangd..."

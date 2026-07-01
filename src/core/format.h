@@ -62,7 +62,8 @@ typedef struct {
 typedef enum {
     EV_BBL,
     EV_MODULE,
-    EV_SYSCALL,
+    EV_SYSCALL_BEGIN,
+    EV_SYSCALL_END,
     EV_EXCEPTION
 } bc_trace_event_type_t;
 

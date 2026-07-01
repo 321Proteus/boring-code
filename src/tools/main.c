@@ -2,8 +2,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "dr_api.h"
 #include "dr_defines.h"
+#include "drmemory_framework.h"
 #include "drx.h"
 #include "drreg.h"
 #include "dr_modules.h"
@@ -13,6 +15,8 @@
 #include "main.h"
 #include "core/format.h"
 #include "record.h"
+#include "drsyscall.h"
+#include "syscall.h"
 
 static module_counter_t module_count = 0;
 static thread_counter_t thread_count = 0;
@@ -98,6 +102,11 @@ static void event_thread_init(void* drcontext) {
 
 static void event_thread_exit(void* drcontext) {
 
+    void* base = drx_buf_get_buffer_base(drcontext, trace_buf);
+    void* ptr = drx_buf_get_buffer_ptr(drcontext, trace_buf);
+
+    printf("Base: %p, ptr: %p\n", base, ptr);
+
     flush_buf_part(drcontext);
 
     thread_counter_t vid = get_tls_vid(tls_raw_base, tls_raw_offset);
@@ -136,7 +145,7 @@ static void copy_module(int id, const char* name, const char* path) {
 
 }
 
-static void event_module_load(void *drcontext, const module_data_t *info, char loaded) {
+static void event_module_load(void *drcontext, const module_data_t *info, bool loaded) {
 
     const char* name = dr_module_preferred_name(info);
     const char* path = info->full_path;
@@ -198,7 +207,7 @@ static void record_bbl(app_pc pc) {
 }
 
 dr_emit_flags_t event_basic_block(void *drcontext, void *tag,
-    instrlist_t *bb, instr_t *instr, char for_trace, char translating, void *user_data) {
+    instrlist_t *bb, instr_t *instr, bool for_trace, bool translating, void *user_data) {
 
     if (!drmgr_is_first_instr(drcontext, instr)) return DR_EMIT_DEFAULT;
 
@@ -276,6 +285,35 @@ static dr_signal_action_t event_signal(void* drcontext, dr_siginfo_t* info) {
 }
 #endif
 
+static bool event_pre_syscall(void* drcontext, int sysnum) {
+    char* dummy_ptr = "ABC";
+    bc_trace_event_header_t eh = { 0xFF, EV_SYSCALL_BEGIN, 1 };
+    write_event(drcontext, (void*)dummy_ptr, 4, eh);
+    return true;
+}
+
+static void event_post_syscall(void* drcontext, int sysnum) {
+
+    drsys_syscall_t* syscall;
+    const char* name = "unknown";
+
+    if (drsys_cur_syscall(drcontext, &syscall) == DRMF_SUCCESS) {
+
+        drsys_syscall_name(syscall, &name);
+        dr_fprintf(STDERR, "syscall %s (%d)\n", name, sysnum);
+
+        drsys_iterate_args(drcontext, print_arg_cb, NULL);
+
+        bc_syscall_trace_t sct = { sysnum, 1, 1 };
+        bc_trace_event_header_t eh = { 0xFF, EV_SYSCALL_END, 1 };
+
+        write_event(drcontext, &sct, sizeof(sct), eh);
+
+    }
+
+    return;
+}
+
 static void event_exit(void) {
 
     dr_printf("Stopping\n");
@@ -293,6 +331,7 @@ static void event_exit(void) {
     drx_exit();
     drreg_exit();
     drmgr_exit();
+    drsys_exit();
 }
 
 DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
@@ -322,11 +361,15 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
     if (!drmgr_init()) DR_ASSERT_MSG(false, "drmgr_init() failed");
     if (!drx_init()) DR_ASSERT_MSG(false, "drx_init() failed");
 
-    drreg_options_t drreg_ops = { sizeof(drreg_ops), 2, false };
-    if (drreg_init(&drreg_ops) != DRREG_SUCCESS) DR_ASSERT_MSG(false, "drreg_init() failed");
+    drreg_options_t drreg_opts = { sizeof(drreg_opts), 2, false };
+    if (drreg_init(&drreg_opts) != DRREG_SUCCESS) DR_ASSERT_MSG(false, "drreg_init() failed");
+
+    drsys_options_t drsys_opts = { 0 }; drsys_opts.struct_size = sizeof(drsys_options_t);
+    if (drsys_init(id, &drsys_opts) != DRMF_SUCCESS) DR_ASSERT_MSG(false, "drsys_init() failed");
 
     if (!dr_raw_tls_calloc(&tls_raw_base, &tls_raw_offset, 1, 0))
         DR_ASSERT_MSG(false, "Failed to allocate TLS buffer");
+
     dr_fprintf(STDERR, "tls_raw_base=%d tls_raw_offset=%u\n",
         (int)tls_raw_base, tls_raw_offset
     );
@@ -394,5 +437,9 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
         event_basic_block,
         NULL
     );
+
+    drsys_filter_all_syscalls();
+    drmgr_register_post_syscall_event(event_post_syscall);
+
     drmgr_register_exit_event(event_exit);
 }
