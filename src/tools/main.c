@@ -52,9 +52,11 @@ static void flush_buf_part(void* drcontext) {
     bc_trace_event_header_t part_header = { 0xFF, EV_BBL, rem_count };
     write_event(drcontext, base, remaining, part_header);
 
+    drx_buf_set_buffer_ptr(drcontext, trace_buf, base);
+
 }
 
-static void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_t header) {
+void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_t header) {
     if (header.type != EV_BBL) flush_buf_part(drcontext);
 
     dr_mutex_lock(write_lock);
@@ -286,32 +288,12 @@ static dr_signal_action_t event_signal(void* drcontext, dr_siginfo_t* info) {
 #endif
 
 static bool event_pre_syscall(void* drcontext, int sysnum) {
-    char* dummy_ptr = "ABC";
-    bc_trace_event_header_t eh = { 0xFF, EV_SYSCALL_BEGIN, 1 };
-    write_event(drcontext, (void*)dummy_ptr, 4, eh);
+    event_syscall_common(drcontext, sysnum, true);
     return true;
 }
 
 static void event_post_syscall(void* drcontext, int sysnum) {
-
-    drsys_syscall_t* syscall;
-    const char* name = "unknown";
-
-    if (drsys_cur_syscall(drcontext, &syscall) == DRMF_SUCCESS) {
-
-        drsys_syscall_name(syscall, &name);
-        dr_fprintf(STDERR, "syscall %s (%d)\n", name, sysnum);
-
-        drsys_iterate_args(drcontext, print_arg_cb, NULL);
-
-        bc_syscall_trace_t sct = { sysnum, 1, 1 };
-        bc_trace_event_header_t eh = { 0xFF, EV_SYSCALL_END, 1 };
-
-        write_event(drcontext, &sct, sizeof(sct), eh);
-
-    }
-
-    return;
+    event_syscall_common(drcontext, sysnum, false);   
 }
 
 static void event_exit(void) {
@@ -439,6 +421,8 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
     );
 
     drsys_filter_all_syscalls();
+    
+    drmgr_register_pre_syscall_event(event_pre_syscall);
     drmgr_register_post_syscall_event(event_post_syscall);
 
     drmgr_register_exit_event(event_exit);

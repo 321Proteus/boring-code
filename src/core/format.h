@@ -1,9 +1,27 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "tools/counter.h"
 
 #define BC_TRACE_FORMAT_VERSION 0x02;
+
+#if defined(_WIN32) || defined(_WIN64)
+    #define BC_SYSCALL_MAX_ARGS 20
+#elif defined(__linux__) || defined(__APPLE__)
+    #define BC_SYSCALL_MAX_ARGS 7
+#else
+    #error "Unknown platform — define BC_SYSCALL_MAX_ARGS manually"
+#endif
+
+/* Mimic of DrSyscall's drsys_param_mode_t so it's not exposed to boring */
+typedef enum {
+    BC_ARG_IN      = 0x01,
+    BC_ARG_OUT     = 0x02,
+    BC_ARG_BOUNDS  = 0x04,
+    BC_ARG_RETVAL  = 0x08,
+    BC_ARG_INLINED = 0x10,
+} bc_syscall_arg_mode_t;
 
 #pragma pack(push, 1)
 typedef struct {
@@ -32,12 +50,22 @@ typedef struct {
     char strings[];
 } bc_module_trace_t;
 
+typedef struct {
+    int ordinal;
+    const char* arg_name;
+    const char* type_name;
+    uint64_t value;
+    uint64_t size;
+    bc_syscall_arg_mode_t mode;
+} bc_syscall_arg_t;
+
 // #pragma pack(push, 1)
 typedef struct {
     uint32_t sysnum;
-    uint8_t arg_count;
-    uint64_t args[8];
-    uint64_t retval;
+    const char* name;
+    int num_args;
+    bool is_pre;
+    bc_syscall_arg_t args[BC_SYSCALL_MAX_ARGS];
 } bc_syscall_trace_t;
 // #pragma pack(pop)
 
