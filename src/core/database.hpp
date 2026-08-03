@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "address.hpp"
+#include "core/format.h"
 #include "object.hpp"
 #include "loader.hpp"
 #include "view.hpp"
@@ -27,6 +28,7 @@ public:
     BCBasicBlock*       get_bbl(BCObjectId id) const;
     BCLoop*             get_loop(BCObjectId id) const;
     BCModule*           get_module(BCObjectId id) const;
+    BCSyscall*          get_syscall_instance(BCObjectId id) const;
 
     BCBlock*            get_block(uint32_t index) const;
     BCBasicBlock*       get_bbl(uint32_t index) const;
@@ -42,6 +44,9 @@ public:
     BCInsertionResult   insert_basic_block(const std::string& name, BCAddr addr);
     BCInsertionResult   insert_block(const std::string& name, const std::vector<BCObject*> members);
     BCInsertionResult   insert_module(uint32_t id, BCAddr start, BCAddr end, const std::string& name, const std::string& path);
+    BCInsertionResult   insert_syscall_instance(uint32_t sysnum, bc_syscall_gateway_t gw, const std::vector<BCSyscallArg>& args);
+
+    BCSyscallDef get_or_create_def(uint32_t sysnum);
 
     template <typename Iterator>
     BCInsertionResult insert_loop(const std::string& name, Iterator begin, Iterator end) {
@@ -82,18 +87,22 @@ public:
     void rename(const std::string& old_name, const std::string& new_name);
 
 private:
+
     std::vector<std::unique_ptr<BCBasicBlock>>  basic_blocks_;
     std::vector<std::unique_ptr<BCBlock>>       blocks_;
     std::vector<std::unique_ptr<BCLoop>>        loops_;
     std::vector<std::unique_ptr<BCModule>>      modules_;
+    std::vector<std::unique_ptr<BCSyscall>>     syscalls_;
 
     std::unordered_map<BCAddr, uint32_t>                basic_blocks_addrs_;
     std::unordered_map<std::string, BCObjectId>         names_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> loop_hashes_;
+    std::unordered_map<uint32_t, BCSyscallDef>          syscall_defs_;
 
-    uint32_t next_bbl_id_   = 0;
-    uint32_t next_block_id_ = 0;
-    uint32_t next_loop_id_  = 0;
+    uint32_t next_bbl_id_       = 0;
+    uint32_t next_block_id_     = 0;
+    uint32_t next_loop_id_      = 0;
+    uint32_t next_syscall_id    = 0;
     // For modules, the counter is the internal on bc_module_trace_t.id provided by the tracer
 };
 

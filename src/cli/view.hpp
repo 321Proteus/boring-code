@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/database.hpp"
+#include "core/object.hpp"
 #include "core/view.hpp"
 
 class ConsoleViewModel :
@@ -16,6 +17,7 @@ public:
     void show_details(const BCBlock& block) const;
     void show_details(const BCBasicBlock& bb) const;
     void show_details(const BCLoop& loop) const;
+    void show_details(const BCSyscall& syscall) const;
 
     void setup_job(const std::string name, uint64_t size);
     void update_job_progress(uint64_t progress);

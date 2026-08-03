@@ -7,6 +7,7 @@
 #include <zlib.h>
 #include "counter.h"
 #include "core/format.h"
+#include "drvector.h"
 #include "drx.h"
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -63,6 +64,7 @@ static Header create_header(const char* path) {
     return hdr;
 }
 
+void write_vector(void* drcontext, drvector_t* v);
 void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_t header);
 
 static inline void set_tls_vid_shifted(reg_id_t tls_raw_base, uint32_t tls_raw_offset, thread_counter_t vid) {

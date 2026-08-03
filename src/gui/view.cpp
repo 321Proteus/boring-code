@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <QString>
 #include <QMessageBox>
+#include <qheaderview.h>
 #include <qobject.h>
 
 void show_object_info(QTreeWidget& widget, const BCObject& object) {
@@ -144,9 +145,57 @@ void QtViewModel::show_details(const BCLoop& loop) const {
 
 }
 
+void QtViewModel::show_details(const BCSyscall& syscall) const {
+
+    ui.details_view->clear();
+
+    show_object_info(*ui.details_view, syscall);
+
+    QTreeWidgetItem* gateway_widget = new QTreeWidgetItem(ui.details_view);
+    gateway_widget->setText(0, "Gateway");
+    gateway_widget->setText(1, QString::number(syscall.gateway));
+
+    QTreeWidgetItem* syscall_widget = new QTreeWidgetItem(ui.details_view);
+    syscall_widget->setText(0, "Syscall number");
+    syscall_widget->setText(1, QString::number(syscall.def_id));
+
+    QTreeWidgetItem* args_widget = new QTreeWidgetItem(ui.details_view);
+    args_widget->setText(0, "Args"); 
+
+    args_widget->takeChildren();
+
+    QList<QTreeWidgetItem *> args;
+    for (const BCSyscallArg arg : syscall.args) {
+
+        QTreeWidgetItem* el = new QTreeWidgetItem();
+
+        // el->setForeground(0, Qt::darkBlue);
+        QFont font = el->font(0);
+        font.setUnderline(true);
+        el->setFont(0, font);
+
+        QString arg_source = (arg.ordinal == -1)
+            ? "Return value"
+            : QString("#%1").arg(arg.ordinal);
+
+        QString arg_value = (arg.value_pre == arg.value_post) 
+            ? QString::number(arg.value_post)
+            : QString("%1 -> %2").arg(arg.value_pre).arg(arg.value_post);
+
+        QString line = QString("%1: %2").arg(arg_source).arg(arg_value);
+        el->setText(0, line);
+        args.append(el);
+    }
+
+    args_widget->addChildren(args);
+
+}
+
 void QtViewModel::show_trace(BCDatabase* db) const {
     auto model = new TraceModel(db, ui.trace_view);
     ui.trace_view->setModel(model);
+    qDebug() << "Header visible:" << ui.trace_view->horizontalHeader()->isVisible();
+    qDebug() << "Header height:" << ui.trace_view->horizontalHeader()->height();
 }
 
 void QtViewModel::setup_job(const std::string name, uint64_t size) {

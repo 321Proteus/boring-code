@@ -6,14 +6,6 @@
 
 #define BC_TRACE_FORMAT_VERSION 0x02;
 
-#if defined(_WIN32) || defined(_WIN64)
-    #define BC_SYSCALL_MAX_ARGS 20
-#elif defined(__linux__) || defined(__APPLE__)
-    #define BC_SYSCALL_MAX_ARGS 7
-#else
-    #error "Unknown platform — define BC_SYSCALL_MAX_ARGS manually"
-#endif
-
 /* Mimic of DrSyscall's drsys_param_mode_t so it's not exposed to boring */
 typedef enum {
     BC_ARG_IN      = 0x01,
@@ -22,6 +14,16 @@ typedef enum {
     BC_ARG_RETVAL  = 0x08,
     BC_ARG_INLINED = 0x10,
 } bc_syscall_arg_mode_t;
+
+/* Mimic of DrSyscall's drsys_gateway_t so it's not exposed to boring */
+typedef enum {
+    BC_GATEWAY_UNKNOWN = 0x0,
+    BC_GATEWAY_INT = 0x1,      // int 0x80
+    BC_GATEWAY_SYSENTER = 0x2, // systenter, x86
+    BC_GATEWAY_SYSCALL = 0x3,  // syscall, x64
+    BC_GATEWAY_WOW64 = 0x4,    // WOW64 thunk, Windows 32-on-64
+    BC_GATEWAY_SVC = 0x5,      // SVC, ARM/AArch64
+} bc_syscall_gateway_t;
 
 #pragma pack(push, 1)
 typedef struct {
@@ -51,25 +53,17 @@ typedef struct {
 } bc_module_trace_t;
 
 typedef struct {
-    int ordinal;
-    const char* arg_name;
-    const char* type_name;
+    uint32_t sysnum;
+    bc_syscall_gateway_t gateway;
+} bc_syscall_trace_t;
+
+typedef struct {
+    int8_t ordinal;
+    bc_syscall_arg_mode_t mode;
     uint64_t value;
     uint64_t size;
-    bc_syscall_arg_mode_t mode;
 } bc_syscall_arg_t;
 
-// #pragma pack(push, 1)
-typedef struct {
-    uint32_t sysnum;
-    const char* name;
-    int num_args;
-    bool is_pre;
-    bc_syscall_arg_t args[BC_SYSCALL_MAX_ARGS];
-} bc_syscall_trace_t;
-// #pragma pack(pop)
-
-// #pragma pack(push, 1)
 typedef struct {
     uint64_t pc;
     uint32_t code;
@@ -77,7 +71,6 @@ typedef struct {
     uint64_t xax, xbx, xcx, xdx;
     uint64_t xsi, xdi, xbp, xsp;
 } bc_exception_trace_t;
-// #pragma pack(pop)
 
 #pragma pack(push, 1)
 typedef struct {

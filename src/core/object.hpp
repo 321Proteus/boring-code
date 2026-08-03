@@ -1,11 +1,14 @@
 #pragma once
 
 #include "address.hpp"
+#include "core/format.h"
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "syscall.hpp"
 
-enum class BCObjectType : uint8_t { BasicBlock, Block, Loop, Module };
+enum class BCObjectType : uint8_t { BasicBlock, Block, Loop, Module, Syscall };
 
 struct BCObjectId {
     uint64_t raw = 0;
@@ -61,6 +64,8 @@ public:
     BCObject(BCObjectId id, const std::string& name)
         : id(id), name(name) {}
 
+    BCObject() = default;
+
     virtual BCAddr primary_addr() const = 0;
     virtual std::vector<BCAddr> get_code_addrs() const = 0;
     virtual void dispatch_details(const BCDetailsViewModel& vm) const = 0;
@@ -114,7 +119,7 @@ public:
 struct BCLoopInstance {
     uint32_t loop_id;
     uint32_t iterations;
-    BCObjectId full_id() const { return BCObjectId { loop_id, BCObjectType::Loop }; }
+    BCObjectId full_id() const { return BCObjectId(loop_id, BCObjectType::Loop); }
 };
 
 struct BCModule {
@@ -126,5 +131,24 @@ struct BCModule {
 
     BCModule(BCAddr start, BCAddr end, const std::string& name, const std::string& path)
         : name(name), start(start), end(end), path(path) {} 
+
+};
+
+class BCSyscall : public BCObject {
+public:
+
+    uint32_t def_id;
+    bc_syscall_gateway_t gateway;
+    std::vector<BCSyscallArg> args;
+
+    BCSyscall(BCObjectId id, BCSyscallDef& def, bc_syscall_gateway_t gw,
+        const std::vector<BCSyscallArg>& args)
+        : BCObject(id, def.name), def_id(def.sysnum), args(args), gateway(gw) {}
+
+    BCSyscall() = default;
+    
+    BCAddr primary_addr() const override { return 0; };
+    std::vector<BCAddr> get_code_addrs() const override { return {}; };
+    void dispatch_details(const BCDetailsViewModel& vm) const override;
 
 };

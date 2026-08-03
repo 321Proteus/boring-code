@@ -15,6 +15,7 @@ public:
     virtual void show_details(const BCBlock& block) const = 0;
     virtual void show_details(const BCBasicBlock& bb) const = 0;
     virtual void show_details(const BCLoop& loop) const = 0;
+    virtual void show_details(const BCSyscall& syscall) const = 0;
 };
 
 class BCStatusViewModel {

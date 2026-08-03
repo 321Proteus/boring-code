@@ -23,6 +23,7 @@ set(CORE_SOURCES
     core/object.cpp
     core/object.hpp
     core/overload.hpp
+    core/syscall.hpp
 
     core/view.hpp
     

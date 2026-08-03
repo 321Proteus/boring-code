@@ -6,6 +6,7 @@
 #include "core/view.hpp"
 #include <QAbstractItemModel>
 #include <QVariant>
+#include <cstdint>
 
 class TraceModel : public QAbstractTableModel {
     Q_OBJECT;
@@ -23,19 +24,49 @@ public:
         return 2;
     }
 
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
+
+        if (role != Qt::DisplayRole) return {};
+        if (orientation == Qt::Horizontal) {
+            switch (section) {
+                case 0: return "Name";      break;
+                case 1: return "Module";    break;
+                default: return {};         break;
+            }
+        }
+
+        if (orientation == Qt::Vertical) {
+            return section + 1;
+        }
+
+        return {};
+
+    }
+
     QVariant data(const QModelIndex& index, int role) const override {
+        
         if (!index.isValid()) return {};
 
         const BCTraceStep e = db->trace.steps[index.row()];
         const BCObjectId id = get_id(e);
+
         const BCObject* obj = db->store.get(id);
+        const BCModule* mod = db->store.get_module_for_obj(*obj);
 
         if (role == Qt::DisplayRole) {
             if (index.column() == 0) return QString::fromStdString(obj->name);
-            else if (index.column() == 1) return QString::fromStdString(db->store.get_module_for_obj(*obj)->name);
+            else if (index.column() == 1) {
+                if (id.type() == BCObjectType::Syscall) {
+                    return "SYSCALL";
+                }
+                // else return QString::fromStdString(db->store.get_module_for_obj(*obj)->name);
+                else return QString("%1/%2/%3").arg(id.index()).arg((uint8_t)id.type()).arg(mod == nullptr ? "NULL" : mod->name);
+            }
         }
-        if (role == Qt::UserRole) return QVariant((quint64)id.raw);
-
+        if (role == Qt::UserRole) {
+            qDebug() << id.index() << (uint8_t)id.type();
+            return QVariant((quint64)id.raw);
+        }
         return {};
     }
 
@@ -54,7 +85,7 @@ public:
             const BCObjectId id = get_id(e);
             
             BCObject* obj = db->store.get(id);
-            
+
             if (obj) {
                 db->store.rename(obj->name, value.toString().toStdString());
                 emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});

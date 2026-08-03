@@ -3,6 +3,7 @@
 #include "loader.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <sqlite3.h>
 #include <unordered_map>
@@ -13,9 +14,17 @@
 #include "overload.hpp"
 #include "view.hpp"
 
+// BCBasicBlock* BCObjectStore::get_bbl(BCObjectId id) const {
+//     uint32_t i = id.index();
+//     printf("Index: %s nullptr %s\n", basic_blocks_[i].get()->name.c_str(), (basic_blocks_[i] ? "false" : "true"));
+//     return (i < basic_blocks_.size() ? basic_blocks_[i].get() : nullptr);
+// }
+
 BCBasicBlock* BCObjectStore::get_bbl(BCObjectId id) const {
     uint32_t i = id.index();
-    return (i < basic_blocks_.size() ? basic_blocks_[i].get() : nullptr);
+    if (i >= basic_blocks_.size()) return nullptr;  // bounds check first
+    // printf("Index: %s\n", basic_blocks_[i]->name.c_str());
+    return basic_blocks_[i].get();
 }
 
 BCBasicBlock* BCObjectStore::get_bbl(uint32_t index) const {
@@ -50,7 +59,16 @@ BCModule* BCObjectStore::get_module(uint32_t index) const {
     return (index < modules_.size() ? modules_[index].get() : nullptr);
 }
 
+BCSyscall* BCObjectStore::get_syscall_instance(BCObjectId id) const {
+    uint32_t i = id.index();
+    return (i < syscalls_.size() ? syscalls_[i].get() : nullptr);
+}
+
 BCObject* BCObjectStore::get(BCObjectId id) const {
+    // printf("get() raw=0x%llx type=%d index=%u\n", 
+    //     (unsigned long long)id.raw,
+    //     (int)id.type(),
+    //     id.index());
     switch (id.type()) {
         case BCObjectType::BasicBlock:
             return get_bbl(id); break;
@@ -58,6 +76,8 @@ BCObject* BCObjectStore::get(BCObjectId id) const {
             return get_block(id); break;
         case BCObjectType::Loop:
             return get_loop(id); break;
+        case BCObjectType::Syscall:
+            return get_syscall_instance(id); break;
         default:
             return nullptr; break;
     }
@@ -74,6 +94,14 @@ BCBasicBlock* BCObjectStore::get_bb_by_addr(BCAddr address) const {
 }
 
 BCModule* BCObjectStore::get_module_by_addr(BCAddr address) const {
+
+    bool debug = (address > 0x7F1ED0800000 && address < 0x7F1ED0A1D000); // libc range
+    
+    if (debug) {
+        printf("Request for 0x%lX:\n", address);
+        for (auto const& mod : modules_)
+            printf("  %s: 0x%lX-0x%lX\n", mod->name.c_str(), mod->start, mod->end);
+    }
 
     // printf("Request for BB 0x%lX at module mapping: \n", address);
     // for (auto const& mod : modules_) {
@@ -157,6 +185,32 @@ BCInsertionResult BCObjectStore::insert_module(uint32_t index, BCAddr start, BCA
     modules_.insert(pos, std::move(obj));
 
     return { id, true };
+
+}
+
+BCInsertionResult BCObjectStore::insert_syscall_instance(
+    uint32_t sysnum, bc_syscall_gateway_t gw,
+    const std::vector<BCSyscallArg>& args
+) {
+
+    BCSyscallDef def = get_or_create_def(sysnum);
+    BCObjectId id = { next_syscall_id++, BCObjectType::Syscall };
+    std::unique_ptr<BCSyscall> obj = std::make_unique<BCSyscall>(id, def, gw, args);
+
+    if (!names_.count(def.name)) names_[def.name] = id;
+    syscalls_.push_back(std::move(obj));
+
+    return { id, true };
+
+}
+
+BCSyscallDef BCObjectStore::get_or_create_def(uint32_t sysnum) {
+    auto it = syscall_defs_.find(sysnum);
+    if (it != syscall_defs_.end()) return it->second;
+
+    BCSyscallDef def { sysnum, "TODO: Add syscall names table" };
+    syscall_defs_[sysnum] = def;
+    return def;
 
 }
 

@@ -22,8 +22,6 @@
 #include <QAbstractItemModel>
 #include <QClipboard>
 #include <QShortcut>
-#include <qabstractitemmodel.h>
-#include <qaction.h>
 #include <string>
 #include <vector>
 #include <zlib.h>
@@ -75,6 +73,8 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     
     TracePanel* trace_panel = new TracePanel(ui->rightLayout, ui->TraceView);
     CodePanel* code_panel = new CodePanel(ui->leftLayout, ui->CodeView);
+
+    ui->TraceView->horizontalHeader()->setVisible(true);
 
     if (session.has("path")) {
         loadTraceAsync(QString::fromStdString(session.get<std::string>("path")));
@@ -240,7 +240,6 @@ void MainWindow::onTraceContextMenu(const QPoint& pos) {
     int row = index.row();
 
     connect(&actionRename, &QAction::triggered, this, [this, row]() {
-        qDebug() << "Edycja wiersza" << row;
         QModelIndex target = ui->TraceView->model()->index(row, 0);
         ui->TraceView->setCurrentIndex(target);
         ui->TraceView->edit(target);

@@ -53,6 +53,30 @@ void ConsoleViewModel::show_details(const BCLoop& loop) const {
         std::cout << '\t' << el->name << '\n';
 }
 
+void ConsoleViewModel::show_details(const BCSyscall& syscall) const {
+    display_object_info(syscall);
+    
+    std::cout << "Gateway: \t\t" << syscall.gateway << '\n';
+    std::cout << "Syscall number: \t\t" << syscall.def_id << '\n';
+    
+    std::cout << "Arguments: \n";
+
+    for (const BCSyscallArg arg : syscall.args) {
+
+        std::cout << '\t';
+
+        if (arg.ordinal == -1) std::cout << "Return value = ";
+        else std::cout << '#' << arg.ordinal << " = ";
+
+        if (arg.value_pre == arg.value_post) std::cout << arg.value_post;
+        else std::cout << arg.value_pre << " -> " << arg.value_post;
+
+        std::cout << '\t';
+
+    }
+    
+}
+
 void ConsoleViewModel::show_trace(BCDatabase* db) const {
     
 }

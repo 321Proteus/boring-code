@@ -6,6 +6,7 @@
 #include "dr_api.h"
 #include "dr_defines.h"
 #include "drmemory_framework.h"
+#include "drvector.h"
 #include "drx.h"
 #include "drreg.h"
 #include "dr_modules.h"
@@ -36,24 +37,44 @@ static volatile int     limit_reached = false;
 static volatile int     thread_exit = false;
 
 static bool             copy_modules = false;
-static char            module_path[128];
+static char             module_path[128];
 
 static void flush_buf_part(void* drcontext) {
 
     void* base = drx_buf_get_buffer_base(drcontext, trace_buf);
     void* ptr = drx_buf_get_buffer_ptr(drcontext, trace_buf);
+    
+    if (ptr == NULL || ptr <= base) return;
     size_t remaining = (byte*)ptr - (byte*)base;
-
     if (!remaining) return;
 
     size_t rem_count = (int)(remaining / sizeof(bc_block_trace_t));
-    dr_printf("Flushing %d buffer entries\n", rem_count);
+    // dr_printf("Flushing %d buffer entries\n", rem_count);
 
     bc_trace_event_header_t part_header = { 0xFF, EV_BBL, rem_count };
     write_event(drcontext, base, remaining, part_header);
 
     drx_buf_set_buffer_ptr(drcontext, trace_buf, base);
 
+}
+
+void write_vector(void* drcontext, drvector_t* v) {
+
+    dr_mutex_lock(write_lock);
+    for (int i=0;i<v->entries;i++) dr_write_file(out_file, drvector_get_entry(v, i), sizeof(bc_syscall_arg_t));
+    dr_mutex_unlock(write_lock);
+
+}
+
+static const char* get_event_type_name(bc_trace_event_type_t type) {
+    switch (type) {
+        case EV_BBL:           return "EV_BBL";
+        case EV_MODULE:        return "EV_MODULE";
+        case EV_SYSCALL_BEGIN: return "EV_SYSCALL_BEGIN";
+        case EV_SYSCALL_END:   return "EV_SYSCALL_END";
+        case EV_EXCEPTION:     return "EV_EXCEPTION";
+        default:               return "UNKNOWN_EVENT";
+    }
 }
 
 void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_t header) {
@@ -63,6 +84,7 @@ void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_
     dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
     dr_write_file(out_file, ptr, size);
     dr_mutex_unlock(write_lock);
+    // dr_printf("Writing event of type %s\n", get_event_type_name(header.type));
     
 }
 
@@ -83,8 +105,8 @@ static void on_buf_full(void* drcontext, void* buf_base, size_t size) {
 // TODO: Fix close
 static void exit_app(void) {
     // if (dr_atomic_add32_return_sum(&thread_exit, 1) != 1) return;
-    dr_abort();
-    // dr_exit_process(0);
+    // dr_abort();
+    dr_exit_process(0x0);
 }
 
 static void event_thread_init(void* drcontext) {

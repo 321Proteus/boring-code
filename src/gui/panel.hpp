@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QPushButton>
 #include <qevent.h>
+#include <QHeaderView>
 
 class SearchBarWidget : public QWidget {
     Q_OBJECT
@@ -110,6 +111,12 @@ public:
         QBoxLayout* parentBox = qobject_cast<QBoxLayout*>(parent);
         parentBox->setStretch(parentBox->indexOf(this), 1);
 
+        if (QTableView* tableView = qobject_cast<QTableView*>(view)) {
+            QHeaderView* header = tableView->horizontalHeader();
+            header->setSectionResizeMode(QHeaderView::Interactive);
+            header->setStretchLastSection(true);
+        }
+
         m_searchBar = new SearchBarWidget(this);
 
         view->setSizePolicy(QSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding));
@@ -176,6 +183,8 @@ private slots:
 
         QAbstractItemModel* model = view->model();
         QModelIndexList found;
+
+        qDebug() << "Start search with query" << query;
 
         if (lastQuery != "" && query.startsWith(lastQuery)) {
             QModelIndexList filtered;

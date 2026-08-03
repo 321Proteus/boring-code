@@ -12,6 +12,7 @@
 #include <fstream>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 #include <vector>
 #include "core/format.h"
@@ -310,18 +311,25 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     int prog = 0;
     int full_chunks = 0;
 
+    std::vector<BCSyscallArg> pending_call_args;
+    // bool enrique = false;
     while (ptr < end) {
 
         bc_trace_event_header_t eh = *reinterpret_cast<const bc_trace_event_header_t*>(ptr);
         ptr += sizeof(bc_trace_event_header_t);
 
         switch (eh.type) {
+            
             case EV_BBL: {
                 if (eh.count && eh.count != hdr.chunk_size) printf("[BBL] x%d (partial flush)\n\n", eh.count);
                 else full_chunks++;
                 while (eh.count--) {
                     const bc_block_trace_t* bb = reinterpret_cast<const bc_block_trace_t*>(ptr);
                     BCAddr addr = (BCAddr)bb->pc_low | ((BCAddr)bb->pc_mid << 32);
+                    // if (!(addr % 100000 == 0 || addr % 0x100000 == 0)) {
+                    //     printf("0x%8tX: Freaky addr %16zX\n", ptr-buffer.data(), addr);
+                    //     enrique = true;
+                    // }
                     BCInsertionResult r = db.store.insert_basic_block("", addr);
                     raw_data.push_object(r.id);
                     ptr += sizeof(bc_block_trace_t);
@@ -330,6 +338,69 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 }
                 break;
             }
+
+            case EV_SYSCALL_BEGIN: {
+                const bc_syscall_trace_t* sct = reinterpret_cast<const bc_syscall_trace_t*>(ptr);
+                // printf("Begin syscall %d (gateway %d)\n", sct->sysnum, sct->gateway);
+
+                ptr += sizeof(bc_syscall_trace_t);
+                prog += sizeof(bc_syscall_trace_t) / sizeof(bc_block_trace_t);
+
+                for (int i=0;i<eh.count;i++) {
+                    const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
+                    ptr += sizeof(bc_syscall_arg_t);
+                    prog += sizeof(bc_syscall_arg_t) / sizeof(bc_block_trace_t);
+
+                    BCSyscallArg sa;
+                    sa.ordinal    = a->ordinal;
+                    sa.value_pre  = a->value;
+                    sa.value_post = a->value;
+                    sa.mode       = a->mode;
+
+                    pending_call_args.push_back(sa);
+                }
+
+                sv.update_job_progress(prog);
+                break;
+            }
+            
+            case EV_SYSCALL_END: {
+                const bc_syscall_trace_t* sc = reinterpret_cast<const bc_syscall_trace_t*>(ptr);
+                // printf("End Syscall %d (gateway %d)\n", sc->sysnum, sc->gateway);
+
+                ptr += sizeof(bc_syscall_trace_t);
+                prog += sizeof(bc_syscall_trace_t) / sizeof(bc_block_trace_t);
+
+                std::vector<BCSyscallArg>& args = pending_call_args;
+
+                for (int i=0;i<eh.count;i++) {
+                    const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
+                    ptr += sizeof(bc_syscall_arg_t);
+                    prog += sizeof(bc_syscall_arg_t) / sizeof(bc_block_trace_t);
+
+                    for (BCSyscallArg& psa : args) {
+                        if (a->ordinal == psa.ordinal) {
+                            psa.value_post = a->value;
+                            break;
+                        }
+                    }
+
+                    if (a->ordinal == -1) args.push_back(BCSyscallArg { -1, 0, a->value, a->mode });
+                    
+                }
+
+                BCInsertionResult r = db.store.insert_syscall_instance(sc->sysnum, sc->gateway, args);
+                // printf("After syscall insert: modules_.size()=%zu first_module_start=0x%lx\n",
+                    // db.store.modules().size(),
+                    // db.store.modules().empty() ? 0 : db.store.modules()[0]->start);
+                raw_data.push_object(r.id);
+
+                args.clear();
+
+                sv.update_job_progress(prog);
+                break;
+            }
+
             case EV_MODULE: {
                 const bc_module_trace_t* mod = reinterpret_cast<const bc_module_trace_t*>(ptr);
                 ptr += offsetof(bc_module_trace_t, strings);
@@ -352,6 +423,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
                 break;
             }
+
             default: {
                 printf("Unrecognized event type %X (0x%tx)\n", eh.type, ptr - buffer.data() + 0x10);
             }
@@ -406,7 +478,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     for (auto const& loop : db.store.loops()) {
         dict_out << loop.get()->name << ": ";
         for (const BCObject* m : loop.get()->body) {
-            dict_out << m->name << ' ';
+            dict_out << m->name << '|' << (char)((uint8_t)m->id.type() + '0') << ' ';
         }
         dict_out << '\n';
     }
