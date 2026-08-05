@@ -9,11 +9,8 @@ Ever felt overwhelmed by the CFG complexity when analyzing an obfuscated code tr
   - Fully functional search bar
 
 ## To Do
-  - Block/procedure renaming
   - Trace diffing
-  - Fix tracing
   - Advanced analysis and deobfuscation option
-  - Added library dump (currently, all calls to outside of the image are not available in the code preview)
   - Allow to store multiple traces/binaries per project (to implement the previous point)
   - Fix the build system - BoringCode was originally intended to generate traces on Windows and analyze them on Linux and therefore the builds feel chaotic at this point
   - Target BoringCode as an IDA/Ghidra plugin
