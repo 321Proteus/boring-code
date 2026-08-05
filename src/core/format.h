@@ -58,10 +58,10 @@ typedef struct {
 } bc_syscall_trace_t;
 
 typedef struct {
-    int8_t ordinal;
-    bc_syscall_arg_mode_t mode;
     uint64_t value;
-    uint64_t size;
+    int8_t ordinal;
+    uint8_t size;
+    bc_syscall_arg_mode_t mode;
 } bc_syscall_arg_t;
 
 typedef struct {

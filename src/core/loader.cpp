@@ -356,6 +356,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     sa.value_pre  = a->value;
                     sa.value_post = a->value;
                     sa.mode       = a->mode;
+                    sa.size       = a->size;
 
                     pending_call_args.push_back(sa);
                 }
@@ -371,31 +372,31 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 ptr += sizeof(bc_syscall_trace_t);
                 prog += sizeof(bc_syscall_trace_t) / sizeof(bc_block_trace_t);
 
-                std::vector<BCSyscallArg>& args = pending_call_args;
+                std::vector<BCSyscallArg>& pca = pending_call_args;
 
                 for (int i=0;i<eh.count;i++) {
                     const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
                     ptr += sizeof(bc_syscall_arg_t);
                     prog += sizeof(bc_syscall_arg_t) / sizeof(bc_block_trace_t);
 
-                    for (BCSyscallArg& psa : args) {
-                        if (a->ordinal == psa.ordinal) {
-                            psa.value_post = a->value;
+                    if (a->ordinal == -1) pca.push_back(BCSyscallArg { 0, a->value, -1, a->size, a->mode });
+                    else for (BCSyscallArg& pa : pca) {
+                        if (a->ordinal == pa.ordinal) {
+                            pa.value_post = a->value;
                             break;
                         }
                     }
 
-                    if (a->ordinal == -1) args.push_back(BCSyscallArg { -1, 0, a->value, a->mode });
                     
                 }
 
-                BCInsertionResult r = db.store.insert_syscall_instance(sc->sysnum, sc->gateway, args);
+                BCInsertionResult r = db.store.insert_syscall_instance(sc->sysnum, sc->gateway, pca);
                 // printf("After syscall insert: modules_.size()=%zu first_module_start=0x%lx\n",
                     // db.store.modules().size(),
                     // db.store.modules().empty() ? 0 : db.store.modules()[0]->start);
                 raw_data.push_object(r.id);
 
-                args.clear();
+                pca.clear();
 
                 sv.update_job_progress(prog);
                 break;
