@@ -1,9 +1,11 @@
 #include "view.hpp"
 #include "core/object.hpp"
+#include "number.hpp"
 #include "trace_model.hpp"
 #include <cstdint>
 #include <QString>
 #include <QMessageBox>
+#include <QLayout>
 #include <qheaderview.h>
 #include <qobject.h>
 
@@ -164,12 +166,10 @@ void QtViewModel::show_details(const BCSyscall& syscall) const {
 
     args_widget->takeChildren();
 
-    QList<QTreeWidgetItem *> args;
-    for (const BCSyscallArg arg : syscall.args) {
+    for (const BCSyscallArg& arg : syscall.args) {
 
-        QTreeWidgetItem* el = new QTreeWidgetItem();
+        QTreeWidgetItem* el = new QTreeWidgetItem(args_widget);
 
-        // el->setForeground(0, Qt::darkBlue);
         QFont font = el->font(0);
         font.setUnderline(true);
         el->setFont(0, font);
@@ -177,17 +177,25 @@ void QtViewModel::show_details(const BCSyscall& syscall) const {
         QString arg_source = (arg.ordinal == -1)
             ? "Return value"
             : QString("#%1").arg(arg.ordinal);
+        
+        el->setText(0, arg_source);
 
-        QString arg_value = (arg.value_pre == arg.value_post) 
-            ? QString::number(arg.value_post)
-            : QString("%1 -> %2").arg(arg.value_pre).arg(arg.value_post);
+        QWidget* row_widget = new QWidget;
+        QHBoxLayout* row = new QHBoxLayout(row_widget);
+        row->setContentsMargins(0, 0, 0, 0);
 
-        QString line = QString("%1: %2").arg(arg_source).arg(arg_value);
-        el->setText(0, line);
-        args.append(el);
+        row->addWidget(new NumberLabel(arg.value_pre, arg.size));
+
+        if (arg.value_pre != arg.value_post) {
+            row->addWidget(new QLabel(" -> "));
+            row->addWidget(new NumberLabel(arg.value_post, arg.size));
+        }
+        row->addStretch();
+
+        ui.details_view->setItemWidget(el, 1, row_widget);
     }
 
-    args_widget->addChildren(args);
+    args_widget->setExpanded(true);
 
 }
 

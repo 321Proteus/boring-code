@@ -25,6 +25,7 @@ set(APP_QT_SOURCES
     view.cpp
     view.hpp
     worker.hpp
+    number.hpp
 )
 
 set(PROJECT_SOURCES

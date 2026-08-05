@@ -42,6 +42,8 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
 
     ui->CodeView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     ui->CodeView->setSelectionBehavior(QAbstractItemView::SelectItems);
+
+    ui->DetailsView->setMouseTracking(true);
     
     setAcceptDrops(true);
 
