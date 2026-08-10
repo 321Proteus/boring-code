@@ -6,12 +6,11 @@
 struct syscall_cb_data_t {
     drvector_t* args;
     bool pre;
-    bool is_12;
 };
 
 #define MAX_SYSCALL_ARG_COUNT 20
 
-static bool print_arg_cb(drsys_arg_t* arg, void* user_data) {
+static bool set_arg_cb(drsys_arg_t* arg, void* user_data) {
 
     struct syscall_cb_data_t* data = (struct syscall_cb_data_t*)user_data;
 
@@ -24,19 +23,42 @@ static bool print_arg_cb(drsys_arg_t* arg, void* user_data) {
     bc_arg->size        = arg->size;
     bc_arg->mode        = (bc_syscall_arg_mode_t)arg->mode;
 
-    if (data->is_12) {
-        dr_printf("  [%s] ordinal=%d value64=0x%llx size=%u mode=%d\n",
-            data->pre ? "PRE" : "POST",
-            arg->ordinal,
-            (unsigned long long)arg->value64,
-            arg->size,
-            arg->mode);
+    // if (arg->sysnum == 12) {
+    //     dr_printf("  [%s] ordinal=%d value64=0x%llx size=%u mode=%d\n",
+    //         data->pre ? "PRE" : "POST",
+    //         arg->ordinal,
+    //         (unsigned long long)arg->value64,
+    //         arg->size,
+    //         arg->mode);
 
-    }
-    // printf("\targ %s\n", arg->arg_name);
+    // }
 
     drvector_append(data->args, bc_arg);
 
+    return true;
+
+}
+
+static bool set_memarg_cb(drsys_arg_t* arg, void* user_data) {
+
+    const int BUF_LIMIT = 64;
+
+    if (arg->pre && arg->ordinal == -1) return true; // no retval in pre syscall
+
+    if (arg->type == DRSYS_TYPE_CSTRING || arg->type == DRSYS_TYPE_CARRAY) {
+
+        char* buf = dr_global_alloc(BUF_LIMIT);
+        dr_safe_read(arg->start_addr, BUF_LIMIT, buf, NULL);
+        buf[BUF_LIMIT-1] = '\0';
+
+        dr_printf("Syscall %d memarg type %d: \"%s%s\" (size %d)\n", 
+            arg->sysnum, arg->type, buf, (arg->size >= BUF_LIMIT ? "..." : ""), arg->size
+        );
+        
+        dr_global_free(buf, BUF_LIMIT);
+    }
+
+    // bc_syscall_mem_t* memarg = (bc_syscall_mem_t*)dr_global_alloc(sizeof())
     return true;
 
 }
@@ -73,16 +95,14 @@ void event_syscall_common(void* drcontext, int sysnum, bool pre) {
         drvector_t args;
         drvector_init(&args, MAX_SYSCALL_ARG_COUNT, false, free_arg_info);
 
-        struct syscall_cb_data_t data = { &args, pre, (sysnum == 12) };
-
-        if (sysnum == 12) dr_printf("\n%s", pre ? "syscall brk\n" : "");
+        struct syscall_cb_data_t data = { &args, pre };
 
         const char* name;
         drsys_syscall_name(syscall, &name);
 
         // printf("syscall %s\n", name);
 
-        drsys_iterate_args(drcontext, print_arg_cb, &data);
+        drsys_iterate_args(drcontext, set_arg_cb, &data);
 
         bc_trace_event_header_t eh = { 0xFF, (pre ? EV_SYSCALL_BEGIN : EV_SYSCALL_END), args.entries };
 
@@ -90,6 +110,8 @@ void event_syscall_common(void* drcontext, int sysnum, bool pre) {
         write_event(drcontext, &sct, sizeof(bc_syscall_trace_t), eh);
         // write args
         write_vector(drcontext, &args);
+
+        drsys_iterate_memargs(drcontext, set_memarg_cb, NULL);
 
     }
 

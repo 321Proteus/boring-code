@@ -7,5 +7,8 @@ Diagnostics:
   Suppress: pragma-pack
   UnusedIncludes: Strict
 
+Documentation:
+  CommentFormat: Doxygen
+
 CompileFlags:
   Remove: [-mno-direct-extern-access]

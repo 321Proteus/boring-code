@@ -36,13 +36,11 @@ typedef struct {
 } Header;
 #pragma pack(pop)
 
-// #pragma pack(push, 1)
 typedef struct {
     uint32_t pc_low;
     uint16_t pc_mid;
     thread_counter_t thread_id;
 } bc_block_trace_t;
-// #pragma pack(pop)
 
 typedef struct {
     uint64_t start;
@@ -65,6 +63,13 @@ typedef struct {
 } bc_syscall_arg_t;
 
 typedef struct {
+    int8_t ordinal;
+    uint8_t pre;
+    uint16_t size;
+    uint8_t data[];
+} bc_syscall_mem_t;
+
+typedef struct {
     uint64_t pc;
     uint32_t code;
     thread_counter_t thread_id;
@@ -81,11 +86,25 @@ typedef struct {
 #pragma pack(pop)
 
 typedef enum {
+
+    /* Full or partial basic block stream */
     EV_BBL,
+
+    /* Kernel module load event */
     EV_MODULE,
+
+    /* Before system call */
     EV_SYSCALL_BEGIN,
+
+    /* After system call */
     EV_SYSCALL_END,
+
+    /* Triggered if the syscall processed by EV_SYSCALL_END included memargs (pointer parameters) */
+    EV_SYSCALL_MEM,
+
+    /* Exception or signal */
     EV_EXCEPTION
+
 } bc_trace_event_type_t;
 
 typedef struct {
