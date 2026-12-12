@@ -15,6 +15,7 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#include <zlib.h>
 #include "core/format.h"
 #include "object.hpp"
 #include "view.hpp"
@@ -307,14 +308,22 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     const size_t record_size = hdr.version < 4 ? sizeof(bc_block_trace_legacy_t)
         : hdr.arch ? sizeof(bc_block_trace_x64_t) : sizeof(bc_block_trace_x86_t);
 
+    const bool compressed = hdr.version >= 4 && hdr.flags != BC_FLAGS_UNSET && (hdr.flags & BC_FLAG_COMPRESSED);
+
     uint64_t trace_length = buffer.size() / record_size; // Warning: rough
     raw_data.steps.reserve(trace_length);
-    sv.setup_job("Loading trace", trace_length);
+    // The record count of a compressed trace isn't known, so show thousandths of the file
+    sv.setup_job("Loading trace", compressed ? 1000 : trace_length);
+    std::vector<char> inflated;
 
     int prog = 0;
     int full_chunks = 0;
 
     std::vector<BCSyscallArg> pending_call_args;
+
+    auto report_progress = [&]() {
+        sv.update_job_progress(compressed ? 1000 * (uint64_t)(ptr - buffer.data()) / buffer.size() : prog);
+    };
 
     auto read_syscall = [&](uint32_t& def_id, bc_syscall_gateway_t& gateway) {
         size_t size;
@@ -348,13 +357,34 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 else full_chunks++;
                 if (hdr.version >= 4) ptr += sizeof(thread_counter_t);
 
+                const char* records = ptr;
+                if (compressed) {
+                    uint32_t size;
+                    memcpy(&size, ptr, sizeof(size));
+                    ptr += sizeof(size);
+
+                    inflated.resize((size_t)eh.count * record_size);
+                    uLongf length = (uLongf)inflated.size();
+
+                    if (size > (size_t)(end - ptr)
+                        || uncompress((Bytef*)inflated.data(), &length, (const Bytef*)ptr, size) != Z_OK
+                        || length != inflated.size()) {
+                        sv.show_error("The trace has a corrupted or truncated chunk, loading stopped there");
+                        ptr = end;
+                        break;
+                    }
+
+                    ptr += size;
+                    records = inflated.data();
+                }
+
                 while (eh.count--) {
                     BCAddr addr;
                     if (record_size == sizeof(bc_block_trace_x86_t)) {
-                        addr = reinterpret_cast<const bc_block_trace_x86_t*>(ptr)->pc;
+                        addr = reinterpret_cast<const bc_block_trace_x86_t*>(records)->pc;
                     } else {
                         // The version 3 record starts with the same two fields
-                        const bc_block_trace_x64_t* bb = reinterpret_cast<const bc_block_trace_x64_t*>(ptr);
+                        const bc_block_trace_x64_t* bb = reinterpret_cast<const bc_block_trace_x64_t*>(records);
                         addr = (BCAddr)bb->pc_low | ((BCAddr)bb->pc_mid << 32);
                     }
                     // if (!(addr % 100000 == 0 || addr % 0x100000 == 0)) {
@@ -363,10 +393,13 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     // }
                     BCInsertionResult r = db.store.insert_basic_block("", addr);
                     raw_data.push_object(r.id);
-                    ptr += record_size;
+                    records += record_size;
 
-                    sv.update_job_progress(prog++);
+                    if (!compressed) sv.update_job_progress(prog++);
                 }
+
+                if (compressed) report_progress();
+                else ptr = records;
                 break;
             }
 
@@ -389,7 +422,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     pending_call_args.push_back(sa);
                 }
 
-                sv.update_job_progress(prog);
+                report_progress();
                 break;
             }
             
@@ -423,7 +456,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
                 pca.clear();
 
-                sv.update_job_progress(prog);
+                report_progress();
                 break;
             }
 
@@ -445,7 +478,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 int total_size = sizeof(bc_module_trace_t) + mod->strings_size;
 
                 prog += (total_size / record_size);
-                sv.update_job_progress(prog);
+                report_progress();
 
                 break;
             }

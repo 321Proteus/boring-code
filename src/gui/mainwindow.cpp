@@ -28,7 +28,6 @@
 #include <algorithm>
 #include <string>
 #include <vector>
-#include <zlib.h>
 #include "panel.hpp"
 
 MainWindow::MainWindow(Session& sess, QWidget *parent)

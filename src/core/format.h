@@ -32,9 +32,12 @@ typedef struct {
     uint8_t arch;
     uint32_t hash;
     uint16_t chunk_size;
-    uint32_t reserved;
+    uint32_t flags;
 } Header;
 #pragma pack(pop)
+
+#define BC_FLAG_COMPRESSED 0x1u
+#define BC_FLAGS_UNSET     0xFFFFFFFFu
 
 #pragma pack(push, 1)
 typedef struct {

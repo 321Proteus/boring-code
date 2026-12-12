@@ -49,7 +49,7 @@ add_library(BoringCodeCore STATIC ${CORE_SOURCES})
 add_library(BoringCodeAppCommon INTERFACE)
 add_library(BoringCodeDirect STATIC ${APP_PROVIDER_DIRECT})
 
-target_link_libraries(BoringCodeCore PUBLIC ${CAPSTONE_TARGET})
+target_link_libraries(BoringCodeCore PUBLIC ${CAPSTONE_TARGET} ZLIB::ZLIB)
 target_include_directories(BoringCodeCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(BoringCodeDirect PUBLIC BoringCodeCore)

@@ -35,6 +35,9 @@ typedef bc_block_trace_x86_t bc_block_trace_t;
 #endif
 typedef struct {
     thread_counter_t virtual_id;
+    z_stream zs;          // only set up when compressing
+    byte* zbuf;
+    uInt zbuf_size;
 } thread_data_t;
 
 static uint32_t compute_crc32(const char* path) {
@@ -66,7 +69,7 @@ static Header create_header(const char* path) {
     hdr.hash = (path ? compute_crc32(path) : 0);
     hdr.version = BC_TRACE_FORMAT_VERSION;
     hdr.chunk_size = TRACE_CHUNK_SIZE;
-    hdr.reserved = 0xFFFFFFFF;
+    hdr.flags = 0;
     return hdr;
 }
 

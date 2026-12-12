@@ -36,19 +36,55 @@ static volatile int     limit_reached = false;
 static volatile int     thread_exit = false;
 
 static bool             copy_modules = false;
+static bool             compress_chunks = false;
+static int              tls_idx;
 static char             module_path[128];
 
 static drvector_t       syscall_defs;
 
-static void write_bbl_chunk(const void* records, size_t count) {
+// The size is kept in front of each block, because dr_global_free needs it
+#define ZALLOC_PREFIX 16
 
+static voidpf zalloc_dr(voidpf opaque, uInt items, uInt size) {
+    size_t total = (size_t)items * size + ZALLOC_PREFIX;
+    byte* p = (byte*)dr_global_alloc(total);
+    *(size_t*)p = total;
+    return p + ZALLOC_PREFIX;
+}
+
+static void zfree_dr(voidpf opaque, voidpf address) {
+    byte* p = (byte*)address - ZALLOC_PREFIX;
+    dr_global_free(p, *(size_t*)p);
+}
+
+static void write_bbl_chunk(void* drcontext, const void* records, size_t count) {
+
+    if (count == 0) return;
+
+    thread_data_t* data = (thread_data_t*)drmgr_get_tls_field(drcontext, tls_idx);
     bc_trace_event_header_t header = { 0xFF, EV_BBL, (uint16_t)count };
-    thread_counter_t vid = get_tls_vid(tls_raw_base, tls_raw_offset);
+
+    const void* payload = records;
+    uint32_t payload_size = (uint32_t)(count * sizeof(bc_block_trace_t));
+
+    if (compress_chunks) {
+        data->zs.next_in = (Bytef*)records;
+        data->zs.avail_in = payload_size;
+        data->zs.next_out = data->zbuf;
+        data->zs.avail_out = data->zbuf_size;
+
+        if (deflate(&data->zs, Z_FINISH) != Z_STREAM_END) DR_ASSERT_MSG(false, "deflate() failed");
+
+        payload = data->zbuf;
+        payload_size = data->zbuf_size - data->zs.avail_out;
+        deflateReset(&data->zs);
+    }
 
     dr_mutex_lock(write_lock);
     dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
-    dr_write_file(out_file, &vid, sizeof(vid));
-    dr_write_file(out_file, records, count * sizeof(bc_block_trace_t));
+    dr_write_file(out_file, &data->virtual_id, sizeof(data->virtual_id));
+    if (compress_chunks) dr_write_file(out_file, &payload_size, sizeof(payload_size));
+    dr_write_file(out_file, payload, payload_size);
     dr_mutex_unlock(write_lock);
 
 }
@@ -65,7 +101,7 @@ static void flush_buf_part(void* drcontext) {
     size_t rem_count = (int)(remaining / sizeof(bc_block_trace_t));
     // dr_printf("Flushing %d buffer entries\n", rem_count);
 
-    write_bbl_chunk(base, rem_count);
+    write_bbl_chunk(drcontext, base, rem_count);
 
     drx_buf_set_buffer_ptr(drcontext, trace_buf, base);
 
@@ -141,7 +177,7 @@ static void on_buf_full(void* drcontext, void* buf_base, size_t size) {
 
     int count = (int)(size / sizeof(bc_block_trace_t));
 
-    write_bbl_chunk(buf_base, count);
+    write_bbl_chunk(drcontext, buf_base, count);
 
     if (max_trace_size > 0 && dr_atomic_add32_return_sum(&trace_size, count) >= max_trace_size) {
         if (dr_atomic_add32_return_sum(&thread_exit, 1) == 1) {
@@ -164,6 +200,20 @@ static void event_thread_init(void* drcontext) {
     );
 
     set_tls_vid_shifted(tls_raw_base, tls_raw_offset, vid);
+
+    thread_data_t* data = (thread_data_t*)dr_global_alloc(sizeof(thread_data_t));
+    memset(data, 0, sizeof(thread_data_t));
+    data->virtual_id = vid;
+
+    if (compress_chunks) {
+        data->zs.zalloc = zalloc_dr;
+        data->zs.zfree = zfree_dr;
+        if (deflateInit(&data->zs, Z_BEST_SPEED) != Z_OK) DR_ASSERT_MSG(false, "deflateInit() failed");
+        data->zbuf_size = (uInt)deflateBound(&data->zs, TRACE_CHUNK_SIZE * sizeof(bc_block_trace_t));
+        data->zbuf = (byte*)dr_global_alloc(data->zbuf_size);
+    }
+
+    drmgr_set_tls_field(drcontext, tls_idx, data);
     
     char buf[32];
     int l = dr_snprintf(buf, sizeof(buf), "Thread %d (vid %d) init\n", dr_get_thread_id(drcontext), vid);
@@ -174,14 +224,10 @@ static void event_thread_init(void* drcontext) {
 
 static void event_thread_exit(void* drcontext) {
 
-    void* base = drx_buf_get_buffer_base(drcontext, trace_buf);
-    void* ptr = drx_buf_get_buffer_ptr(drcontext, trace_buf);
-
-    dr_printf("Base: %p, ptr: %p\n", base, ptr);
-
-    flush_buf_part(drcontext);
-
-    thread_counter_t vid = get_tls_vid(tls_raw_base, tls_raw_offset);
+    // drx_buf's exit event has already run: it flushed the buffer through
+    // on_buf_full and freed it, so it must not be touched here
+    thread_data_t* data = (thread_data_t*)drmgr_get_tls_field(drcontext, tls_idx);
+    thread_counter_t vid = data->virtual_id;
 
     char buf[32];
     int l = dr_snprintf(buf, sizeof(buf), "Thread %d (vid %d) exit\n", dr_get_thread_id(drcontext), vid);
@@ -189,6 +235,13 @@ static void event_thread_exit(void* drcontext) {
     
     dr_write_file(log_file, buf, l);
     dr_flush_file(log_file);
+
+    if (compress_chunks) {
+        deflateEnd(&data->zs);
+        dr_global_free(data->zbuf, data->zbuf_size);
+    }
+    dr_global_free(data, sizeof(thread_data_t));
+    drmgr_set_tls_field(drcontext, tls_idx, NULL);
     
 }
 
@@ -383,6 +436,7 @@ static void event_exit(void) {
 
     drx_exit();
     drreg_exit();
+    drmgr_unregister_tls_field(tls_idx);
     drmgr_exit();
     drsys_exit();
 }
@@ -409,9 +463,14 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
         if (strcmp(argv[i], "-c") == 0) {
             copy_modules = true;
         }
+        if (strcmp(argv[i], "-z") == 0) {
+            compress_chunks = true;
+        }
     }
 
     if (!drmgr_init()) DR_ASSERT_MSG(false, "drmgr_init() failed");
+    tls_idx = drmgr_register_tls_field();
+    DR_ASSERT_MSG(tls_idx != -1, "drmgr_register_tls_field() failed");
     if (!drx_init()) DR_ASSERT_MSG(false, "drx_init() failed");
 
     drreg_options_t drreg_opts = { sizeof(drreg_opts), 2, false };
@@ -477,6 +536,7 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
 
     out_file = dr_open_file(trace_name, DR_FILE_WRITE_OVERWRITE | DR_FILE_ALLOW_LARGE);
 
+    if (compress_chunks) hdr.flags |= BC_FLAG_COMPRESSED;
     dr_write_file(out_file, &hdr, sizeof(Header));
 
     drmgr_register_thread_init_event(event_thread_init);
