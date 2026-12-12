@@ -61,6 +61,10 @@ public:
     
     RankedValue<uint32_t> usage_count;
 
+    // Resolved export/symbol this object is entered at, e.g. "ntdll.dll!NtCreateFile".
+    // Only set for objects entered from another module. Empty if unresolved
+    std::string symbol;
+
     BCObject(BCObjectId id, const std::string& name)
         : id(id), name(name) {}
 

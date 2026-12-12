@@ -17,6 +17,12 @@ void show_object_info(QTreeWidget& widget, const BCObject& object) {
         QString::fromStdString(object.name)
     );
     
+    if (!object.symbol.empty()) {
+        QTreeWidgetItem* symbol_widget = new QTreeWidgetItem(&widget);
+        symbol_widget->setText(0, "Resolved symbol");
+        symbol_widget->setText(1, QString::fromStdString(object.symbol));
+    }
+
     QTreeWidgetItem* usage_count_widget = new QTreeWidgetItem(&widget);
     usage_count_widget->setText(0, "Usage count");
     auto uc = object.usage_count;

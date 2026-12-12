@@ -6,6 +6,9 @@
 #include <memory>
 #include <vector>
 
+class BCDatabase;
+class BCStatusViewModel;
+
 struct BCInstruction {
     uint64_t va;
     uint16_t size;
@@ -22,6 +25,12 @@ public:
 
     virtual std::vector<uint8_t> get_instructions(BCAddr runtime_base, BCAddr va, size_t count) = 0;
     virtual std::vector<BCInstruction> get_bb(BCAddr va) = 0;
+
+    // Finds the closest exported symbol at or before va. offset is the distance from its start
+    // (0 means va is exactly the function entry). Returns false if the provider has no symbols.
+    virtual bool resolve_symbol(BCAddr va, std::string& name, uint64_t& offset) const {
+        return false;
+    }
     virtual ~BCCodeProvider() = default;
 
 };
@@ -43,3 +52,7 @@ private:
     std::vector<Entry> mapping;
     mutable int last_index = -1;
 };
+
+// Labels every object that is entered from a different module with the export it lands on
+// (call/jmp through a computed address into e.g. ntdll).
+void resolve_cross_module_symbols(BCDatabase& db, const BCCodeProviderRegistry& registry, BCStatusViewModel& sv);

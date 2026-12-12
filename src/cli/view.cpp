@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "view.hpp"
 #include "core/object.hpp"
 #include "core/view.hpp"
@@ -9,6 +10,7 @@ void display_object_info(const BCObject& object) {
     std::cout << "Name: \t\t" << object.name << '\n';
     std::cout << "ID: \t\t" << object.id.index() << '\n';
     std::cout << "Usage count: \t" << object.usage_count.value << '\n';
+    if (!object.symbol.empty()) std::cout << "Symbol: \t" << object.symbol << '\n';
     std::cout << '\n';
 
     if (object.prevs.size() == 0) {
