@@ -5,3 +5,5 @@ build/
 .qtcreator/
 .cache/
 .clangd
+final_timeline.txt
+structure_dictionary.txt
