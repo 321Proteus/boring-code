@@ -106,10 +106,8 @@ void event_syscall_common(void* drcontext, int sysnum, bool pre) {
 
         bc_trace_event_header_t eh = { 0xFF, (pre ? EV_SYSCALL_BEGIN : EV_SYSCALL_END), args.entries };
 
-        // write syscall sub-header
-        write_event(drcontext, &sct, sizeof(bc_syscall_trace_t), eh);
-        // write args
-        write_vector(drcontext, &args);
+        write_syscall_event(drcontext, &sct, &args, eh);
+        drvector_delete(&args); // also frees the entries through free_arg_info
 
         drsys_iterate_memargs(drcontext, set_memarg_cb, NULL);
 

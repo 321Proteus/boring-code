@@ -57,10 +57,14 @@ static void flush_buf_part(void* drcontext) {
 
 }
 
-void write_vector(void* drcontext, drvector_t* v) {
+void write_syscall_event(void* drcontext, const bc_syscall_trace_t* sct, drvector_t* args, bc_trace_event_header_t header) {
+
+    flush_buf_part(drcontext);
 
     dr_mutex_lock(write_lock);
-    for (int i=0;i<v->entries;i++) dr_write_file(out_file, drvector_get_entry(v, i), sizeof(bc_syscall_arg_t));
+    dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
+    dr_write_file(out_file, sct, sizeof(bc_syscall_trace_t));
+    for (int i=0;i<args->entries;i++) dr_write_file(out_file, drvector_get_entry(args, i), sizeof(bc_syscall_arg_t));
     dr_mutex_unlock(write_lock);
 
 }
@@ -269,7 +273,7 @@ static void save_exception(bc_exception_trace_t e, thread_id_t global_id) {
 }
 
 #ifdef _WIN32
-static char event_exception(void* drcontext, dr_exception_t* except)
+static bool event_exception(void* drcontext, dr_exception_t* except)
 {
     thread_counter_t virtual_id = get_tls_vid(tls_raw_base, tls_raw_offset);
     thread_id_t full_id = dr_get_thread_id(drcontext);
