@@ -68,7 +68,7 @@ void ConsoleViewModel::show_details(const BCSyscall& syscall) const {
         std::cout << '\t';
 
         if (arg.ordinal == -1) std::cout << "Return value = ";
-        else std::cout << '#' << arg.ordinal << " = ";
+        else std::cout << '#' << static_cast<int>(arg.ordinal) << " = ";
 
         if (arg.value_pre == arg.value_post) std::cout << arg.value_post;
         else std::cout << arg.value_pre << " -> " << arg.value_post;

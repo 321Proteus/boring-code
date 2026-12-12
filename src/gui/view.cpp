@@ -182,7 +182,7 @@ void QtViewModel::show_details(const BCSyscall& syscall) const {
 
         QString arg_source = (arg.ordinal == -1)
             ? "Return value"
-            : QString("#%1").arg(arg.ordinal);
+            : QString("#%1").arg(static_cast<int>(arg.ordinal));
         
         el->setText(0, arg_source);
 
