@@ -94,14 +94,6 @@ BCBasicBlock* BCObjectStore::get_bb_by_addr(BCAddr address) const {
 
 BCModule* BCObjectStore::get_module_by_addr(BCAddr address) const {
 
-    bool debug = (address > 0x7F1ED0800000 && address < 0x7F1ED0A1D000); // libc range
-    
-    if (debug) {
-        printf("Request for 0x%lX:\n", address);
-        for (auto const& mod : modules_)
-            printf("  %s: 0x%lX-0x%lX\n", mod->name.c_str(), mod->start, mod->end);
-    }
-
     // printf("Request for BB 0x%lX at module mapping: \n", address);
     // for (auto const& mod : modules_) {
         // printf("%s: \t\t0x%lX-0x%lX\n", mod->name.c_str(), mod->start, mod->end);
