@@ -165,7 +165,7 @@ void QtViewModel::show_details(const BCSyscall& syscall) const {
 
     QTreeWidgetItem* syscall_widget = new QTreeWidgetItem(ui.details_view);
     syscall_widget->setText(0, "Syscall number");
-    syscall_widget->setText(1, QString::number(syscall.def_id));
+    syscall_widget->setText(1, QString::fromStdString("0x" + to_hex(syscall.sysnum)));
 
     QTreeWidgetItem* args_widget = new QTreeWidgetItem(ui.details_view);
     args_widget->setText(0, "Args"); 

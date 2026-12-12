@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
-#include <sqlite3.h>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -189,11 +188,11 @@ BCInsertionResult BCObjectStore::insert_module(uint32_t index, BCAddr start, BCA
 }
 
 BCInsertionResult BCObjectStore::insert_syscall_instance(
-    uint32_t sysnum, bc_syscall_gateway_t gw,
+    uint32_t def_id, bc_syscall_gateway_t gw,
     const std::vector<BCSyscallArg>& args
 ) {
 
-    BCSyscallDef def = get_or_create_def(sysnum);
+    const BCSyscallDef& def = get_or_create_def(def_id);
     BCObjectId id = { next_syscall_id++, BCObjectType::Syscall };
     std::unique_ptr<BCSyscall> obj = std::make_unique<BCSyscall>(id, def, gw, args);
 
@@ -204,14 +203,20 @@ BCInsertionResult BCObjectStore::insert_syscall_instance(
 
 }
 
-BCSyscallDef BCObjectStore::get_or_create_def(uint32_t sysnum) {
-    auto it = syscall_defs_.find(sysnum);
+static std::string fallback_syscall_name(uint32_t sysnum) {
+    return "syscall_0x" + to_hex(sysnum);
+}
+
+void BCObjectStore::insert_syscall_def(uint32_t def_id, uint32_t sysnum, const std::string& name) {
+    syscall_defs_[def_id] = { sysnum, name.empty() ? fallback_syscall_name(sysnum) : name };
+}
+
+const BCSyscallDef& BCObjectStore::get_or_create_def(uint32_t def_id) {
+    auto it = syscall_defs_.find(def_id);
     if (it != syscall_defs_.end()) return it->second;
 
-    BCSyscallDef def { sysnum, "TODO: Add syscall names table" };
-    syscall_defs_[sysnum] = def;
-    return def;
-
+    // Version 2 traces have no definitions (events have raw numbers)
+    return syscall_defs_[def_id] = { def_id, fallback_syscall_name(def_id) };
 }
 
 void BCObjectStore::rename(std::string old_name, const std::string& new_name) {

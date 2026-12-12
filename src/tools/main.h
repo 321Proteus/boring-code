@@ -64,7 +64,14 @@ static Header create_header(const char* path) {
     return hdr;
 }
 
-void write_syscall_event(void* drcontext, const bc_syscall_trace_t* sct, drvector_t* args, bc_trace_event_header_t header);
+typedef struct {
+    int number;
+    int secondary;
+    bc_syscall_gateway_t gateway;
+} syscall_key_t;
+
+void write_syscall_event(void* drcontext, syscall_key_t key, uint32_t sysnum, const char* name,
+    drvector_t* args, bc_trace_event_header_t header);
 void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_t header);
 
 static inline void set_tls_vid_shifted(reg_id_t tls_raw_base, uint32_t tls_raw_offset, thread_counter_t vid) {

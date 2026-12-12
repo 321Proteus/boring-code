@@ -86,27 +86,28 @@ void event_syscall_common(void* drcontext, int sysnum, bool pre) {
 
     if (drsys_cur_syscall(drcontext, &syscall) == DRMF_SUCCESS) {
 
-        bc_syscall_trace_t sct;
-        sct.sysnum = sysnum;
-
         drsys_gateway_t gw; drsys_syscall_gateway(&gw);
-        sct.gateway = translate_gateway(gw);
+
+        syscall_key_t key = { sysnum, 0, translate_gateway(gw) };
+        drsys_sysnum_t full_num;
+        if (drsys_syscall_number(syscall, &full_num) == DRMF_SUCCESS) {
+            key.number = full_num.number;
+            key.secondary = full_num.secondary;
+        }
 
         drvector_t args;
         drvector_init(&args, MAX_SYSCALL_ARG_COUNT, false, free_arg_info);
 
         struct syscall_cb_data_t data = { &args, pre };
 
-        const char* name;
-        drsys_syscall_name(syscall, &name);
-
-        // printf("syscall %s\n", name);
+        const char* name = NULL;
+        if (drsys_syscall_name(syscall, &name) != DRMF_SUCCESS || name == NULL) name = "";
 
         drsys_iterate_args(drcontext, set_arg_cb, &data);
 
         bc_trace_event_header_t eh = { 0xFF, (pre ? EV_SYSCALL_BEGIN : EV_SYSCALL_END), args.entries };
 
-        write_syscall_event(drcontext, &sct, &args, eh);
+        write_syscall_event(drcontext, key, sysnum, name, &args, eh);
         drvector_delete(&args); // also frees the entries through free_arg_info
 
         drsys_iterate_memargs(drcontext, set_memarg_cb, NULL);

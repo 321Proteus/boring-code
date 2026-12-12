@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "tools/counter.h"
 
-#define BC_TRACE_FORMAT_VERSION 0x02;
+#define BC_TRACE_FORMAT_VERSION 0x03
 
 /* Mimic of DrSyscall's drsys_param_mode_t so it's not exposed to boring */
 typedef enum {
@@ -51,9 +51,16 @@ typedef struct {
 } bc_module_trace_t;
 
 typedef struct {
-    uint32_t sysnum;
-    bc_syscall_gateway_t gateway;
+    uint16_t def_id;          // refers to an earlier bc_syscall_def_t
+    uint8_t gateway;          // bc_syscall_gateway_t
 } bc_syscall_trace_t;
+
+typedef struct {
+    uint32_t sysnum;
+    uint16_t def_id;
+    uint16_t name_size;
+    char name[];
+} bc_syscall_def_t;
 
 typedef struct {
     uint64_t value;
@@ -103,7 +110,10 @@ typedef enum {
     EV_SYSCALL_MEM,
 
     /* Exception or signal */
-    EV_EXCEPTION
+    EV_EXCEPTION,
+
+    /* Name of a syscall, see bc_syscall_def_t */
+    EV_SYSCALL_DEF
 
 } bc_trace_event_type_t;
 

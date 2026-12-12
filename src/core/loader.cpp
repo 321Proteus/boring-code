@@ -312,6 +312,26 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     int full_chunks = 0;
 
     std::vector<BCSyscallArg> pending_call_args;
+
+    auto read_syscall = [&](uint32_t& def_id, bc_syscall_gateway_t& gateway) {
+        size_t size;
+        if (hdr.version == 2) {
+            const uint32_t* v2 = reinterpret_cast<const uint32_t*>(ptr); // sysnum, gateway
+            def_id = v2[0];
+            gateway = static_cast<bc_syscall_gateway_t>(v2[1]);
+            size = 2 * sizeof(uint32_t);
+
+        } else {
+            const bc_syscall_trace_t* sct = reinterpret_cast<const bc_syscall_trace_t*>(ptr);
+            def_id = sct->def_id;
+            gateway = static_cast<bc_syscall_gateway_t>(sct->gateway);
+            size = sizeof(bc_syscall_trace_t);
+        }
+        
+        ptr += size;
+        prog += size / sizeof(bc_block_trace_t);
+    };
+
     // bool enrique = false;
     while (ptr < end) {
 
@@ -340,11 +360,8 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             }
 
             case EV_SYSCALL_BEGIN: {
-                const bc_syscall_trace_t* sct = reinterpret_cast<const bc_syscall_trace_t*>(ptr);
-                // printf("Begin syscall %d (gateway %d)\n", sct->sysnum, sct->gateway);
-
-                ptr += sizeof(bc_syscall_trace_t);
-                prog += sizeof(bc_syscall_trace_t) / sizeof(bc_block_trace_t);
+                uint32_t def_id; bc_syscall_gateway_t gateway;
+                read_syscall(def_id, gateway);
 
                 for (int i=0;i<eh.count;i++) {
                     const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
@@ -366,11 +383,8 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             }
             
             case EV_SYSCALL_END: {
-                const bc_syscall_trace_t* sc = reinterpret_cast<const bc_syscall_trace_t*>(ptr);
-                // printf("End Syscall %d (gateway %d)\n", sc->sysnum, sc->gateway);
-
-                ptr += sizeof(bc_syscall_trace_t);
-                prog += sizeof(bc_syscall_trace_t) / sizeof(bc_block_trace_t);
+                uint32_t def_id; bc_syscall_gateway_t gateway;
+                read_syscall(def_id, gateway);
 
                 std::vector<BCSyscallArg>& pca = pending_call_args;
 
@@ -390,7 +404,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     
                 }
 
-                BCInsertionResult r = db.store.insert_syscall_instance(sc->sysnum, sc->gateway, pca);
+                BCInsertionResult r = db.store.insert_syscall_instance(def_id, gateway, pca);
                 // printf("After syscall insert: modules_.size()=%zu first_module_start=0x%lx\n",
                     // db.store.modules().size(),
                     // db.store.modules().empty() ? 0 : db.store.modules()[0]->start);
@@ -422,6 +436,14 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 prog += (total_size / sizeof(bc_block_trace_t));
                 sv.update_job_progress(prog);
 
+                break;
+            }
+
+            case EV_SYSCALL_DEF: {
+                const bc_syscall_def_t* def = reinterpret_cast<const bc_syscall_def_t*>(ptr);
+                db.store.insert_syscall_def(def->def_id, def->sysnum, std::string(ptr + offsetof(bc_syscall_def_t, name)));
+                
+                ptr += offsetof(bc_syscall_def_t, name) + def->name_size;
                 break;
             }
 

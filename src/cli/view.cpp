@@ -59,7 +59,7 @@ void ConsoleViewModel::show_details(const BCSyscall& syscall) const {
     display_object_info(syscall);
     
     std::cout << "Gateway: \t\t" << syscall.gateway << '\n';
-    std::cout << "Syscall number: \t\t" << syscall.def_id << '\n';
+    std::cout << "Syscall number: \t\t" << "0x" << to_hex(syscall.sysnum) << '\n';
     
     std::cout << "Arguments: \n";
 

@@ -38,6 +38,8 @@ static volatile int     thread_exit = false;
 static bool             copy_modules = false;
 static char             module_path[128];
 
+static drvector_t       syscall_defs;
+
 static void flush_buf_part(void* drcontext) {
 
     void* base = drx_buf_get_buffer_base(drcontext, trace_buf);
@@ -57,13 +59,44 @@ static void flush_buf_part(void* drcontext) {
 
 }
 
-void write_syscall_event(void* drcontext, const bc_syscall_trace_t* sct, drvector_t* args, bc_trace_event_header_t header) {
+static void free_syscall_def(void* key) {
+    dr_global_free(key, sizeof(syscall_key_t));
+}
+
+/* Returns the ID of the syscall, writing its definition the first time it's seen.
+ * The caller must hold write_lock, so that no thread can use an ID before its
+ * definition is in the file. */
+static uint16_t get_syscall_def_id(syscall_key_t key, uint32_t sysnum, const char* name) {
+
+    for (uint i=0;i<syscall_defs.entries;i++) {
+        const syscall_key_t* k = (const syscall_key_t*)drvector_get_entry(&syscall_defs, i);
+        if (k->number == key.number && k->secondary == key.secondary && k->gateway == key.gateway) return i;
+    }
+
+    syscall_key_t* stored = (syscall_key_t*)dr_global_alloc(sizeof(syscall_key_t));
+    *stored = key;
+    uint16_t def_id = (uint16_t)syscall_defs.entries;
+    drvector_append(&syscall_defs, stored);
+
+    bc_syscall_def_t def = { sysnum, def_id, (uint16_t)(strlen(name) + 1) };
+    bc_trace_event_header_t header = { 0xFF, EV_SYSCALL_DEF, 1 };
+    dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
+    dr_write_file(out_file, &def, offsetof(bc_syscall_def_t, name));
+    dr_write_file(out_file, name, def.name_size);
+
+    return def_id;
+
+}
+
+void write_syscall_event(void* drcontext, syscall_key_t key, uint32_t sysnum, const char* name,
+    drvector_t* args, bc_trace_event_header_t header) {
 
     flush_buf_part(drcontext);
 
     dr_mutex_lock(write_lock);
+    bc_syscall_trace_t sct = { get_syscall_def_id(key, sysnum, name), (uint8_t)key.gateway };
     dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
-    dr_write_file(out_file, sct, sizeof(bc_syscall_trace_t));
+    dr_write_file(out_file, &sct, sizeof(bc_syscall_trace_t));
     for (int i=0;i<args->entries;i++) dr_write_file(out_file, drvector_get_entry(args, i), sizeof(bc_syscall_arg_t));
     dr_mutex_unlock(write_lock);
 
@@ -76,6 +109,7 @@ static const char* get_event_type_name(bc_trace_event_type_t type) {
         case EV_SYSCALL_BEGIN: return "EV_SYSCALL_BEGIN";
         case EV_SYSCALL_END:   return "EV_SYSCALL_END";
         case EV_EXCEPTION:     return "EV_EXCEPTION";
+        case EV_SYSCALL_DEF:   return "EV_SYSCALL_DEF";
         default:               return "UNKNOWN_EVENT";
     }
 }
@@ -331,6 +365,7 @@ static void event_exit(void) {
     dr_close_file(out_file);
 
     dr_mutex_destroy(write_lock);
+    drvector_delete(&syscall_defs);
 
     dr_raw_tls_cfree(tls_raw_offset, 1);
     drx_buf_free(trace_buf);
@@ -391,6 +426,7 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
     DR_ASSERT_MSG(trace_buf != NULL, "Failed to create the trace buffer");
 
     write_lock = dr_mutex_create();
+    drvector_init(&syscall_defs, 128, false, free_syscall_def);
 
     dr_set_client_name("BoringTool Tracer", "http://dynamorio.org/");
     log_file = dr_open_file("boring_log.txt", DR_FILE_WRITE_OVERWRITE);

@@ -141,13 +141,13 @@ struct BCModule {
 class BCSyscall : public BCObject {
 public:
 
-    uint32_t def_id;
+    uint32_t sysnum;
     bc_syscall_gateway_t gateway;
     std::vector<BCSyscallArg> args;
 
-    BCSyscall(BCObjectId id, BCSyscallDef& def, bc_syscall_gateway_t gw,
+    BCSyscall(BCObjectId id, const BCSyscallDef& def, bc_syscall_gateway_t gw,
         const std::vector<BCSyscallArg>& args)
-        : BCObject(id, def.name), def_id(def.sysnum), args(args), gateway(gw) {}
+        : BCObject(id, def.name), sysnum(def.sysnum), args(args), gateway(gw) {}
 
     BCSyscall() = default;
     
