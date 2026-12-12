@@ -29,6 +29,8 @@ set(CORE_SOURCES
     
     data/provider.hpp
     data/provider.cpp
+    data/featured.hpp
+    data/featured.cpp
 )
 
 set(APP_COMMON_SOURCES
