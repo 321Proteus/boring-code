@@ -47,7 +47,7 @@ private:
     std::vector<BCSymbol> symbols;
     std::vector<BCFileSection> sections;
     std::shared_ptr<MappedFile> file;
-    csh handle;
+    csh handle = 0;
     BCAddr image_base;
     bool is_x64;
 
@@ -380,7 +380,9 @@ public:
     }
 
     void init_cs_handler() {
-        cs_open(CS_ARCH_X86, is_x64 ? CS_MODE_64 : CS_MODE_32, &handle);
+        cs_err err = cs_open(CS_ARCH_X86, is_x64 ? CS_MODE_64 : CS_MODE_32, &handle);
+        if (err != CS_ERR_OK)
+            throw std::runtime_error(std::string("Capstone init failed: ") + cs_strerror(err));
         cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON);
     }
 
