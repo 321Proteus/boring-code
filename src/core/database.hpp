@@ -84,7 +84,7 @@ public:
     auto const& loops() const { return loops_; };
     auto const& modules() const { return modules_; };
 
-    void rename(const std::string& old_name, const std::string& new_name);
+    void rename(std::string old_name, const std::string& new_name);
 
 private:
 

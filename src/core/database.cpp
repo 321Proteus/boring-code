@@ -214,10 +214,14 @@ BCSyscallDef BCObjectStore::get_or_create_def(uint32_t sysnum) {
 
 }
 
-void BCObjectStore::rename(const std::string& old_name, const std::string& new_name) {
-    names_[new_name] = names_[old_name];
-    get(names_[new_name])->name = new_name;
+void BCObjectStore::rename(std::string old_name, const std::string& new_name) {
+    if (old_name == new_name) return;
+
+    BCObjectId id = names_.at(old_name);
     names_.erase(old_name);
+    names_[new_name] = id;
+
+    get(id)->name = new_name;
 }
 
 void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
