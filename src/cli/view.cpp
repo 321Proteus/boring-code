@@ -90,7 +90,7 @@ void ConsoleViewModel::setup_job(const std::string name, uint64_t size) {
 
 void ConsoleViewModel::update_job_progress(uint64_t progress) {
     uint64_t size = job.size;
-    if (progress % (size/1000) == 0 || progress == size) {
+    if (progress % std::max<uint64_t>(size/1000, 1) == 0 || progress == size) {
         printf("\rProgress: %llu/%llu (%.1f%%)", progress, size, (float)progress/size*100);
     }
 
