@@ -15,6 +15,10 @@
 #include <QPushButton>
 #include <qevent.h>
 #include <QHeaderView>
+#include <QPointer>
+#include <QTimer>
+#include <iterator>
+#include <vector>
 
 class SearchBarWidget : public QWidget {
     Q_OBJECT
@@ -77,12 +81,18 @@ protected:
         painter.setPen(Qt::NoPen);
 
         QList<QRect> marks;
+        // Many matches share a pixel row, and drawing each of them again is slow
+        std::vector<bool> used(std::max(bb.height(), 0) + 1);
 
         for (const QModelIndex& row : rows) {
             double pos = (double)row.row() / total;
 
             int x = bb.top();
             int y = pos * bb.height();
+            if (y >= 0 && y < (int)used.size()) {
+                if (used[y]) continue;
+                used[y] = true;
+            }
             int w = width();
             int h = std::max(bb.height() / total, 1);
 
@@ -131,6 +141,10 @@ public:
         view->setVerticalScrollBar(this->scrollbar);
 
         currentMatch = 0;
+
+        searchTimer = new QTimer(this);
+        searchTimer->setInterval(0);
+        connect(searchTimer, &QTimer::timeout, this, &PanelWidget::searchStep);
         
         connect(m_searchBar->prevButton, &QPushButton::clicked, this, &PanelWidget::searchPrev);
         connect(m_searchBar->nextButton, &QPushButton::clicked, this, &PanelWidget::searchNext);
@@ -162,73 +176,144 @@ private slots:
         } else {
             m_searchBar->show();
             m_searchBar->searchEdit->setFocus();
-            scrollbar->setMatches(lastMatches, view->model()->rowCount());
+            if (view->model() && view->model() == searchModel)
+                scrollbar->setMatches(lastMatches, view->model()->rowCount());
         }
     }
 
+    // Drops any running search and starts over with the current query
     void search() {
 
-        view->selectionModel()->blockSignals(true);
-        view->setUpdatesEnabled(false);
+        searchTimer->stop();
 
-        view->selectionModel()->clearSelection();
+        QAbstractItemModel* model = view->model();
+        if (!model) return;
+        trackModel(model);
 
-        const QString& query = m_searchBar->searchEdit->text();
-        if (query.trimmed() == "") {
-            m_searchBar->matchLabel->setText("0");    
-            view->setUpdatesEnabled(true);
-            view->selectionModel()->blockSignals(false);
+        const QString newQuery = m_searchBar->searchEdit->text();
+
+        // A longer query can only match a subset of the last completed search
+        refining = !lastQuery.isEmpty() && newQuery.startsWith(lastQuery);
+        candidates = refining ? lastMatches : QModelIndexList();
+
+        resetResults();
+        clearSelectionQuietly();
+
+        if (newQuery.trimmed().isEmpty()) {
+            m_searchBar->matchLabel->setText("0");
             return;
         }
 
-        QAbstractItemModel* model = view->model();
-        QModelIndexList found;
-
-        qDebug() << "Start search with query" << query;
-
-        if (lastQuery != "" && query.startsWith(lastQuery)) {
-            QModelIndexList filtered;
-            std::copy_if(lastMatches.begin(), lastMatches.end(), std::back_inserter(filtered), [&](const QModelIndex &index) {
-                return index.data(Qt::DisplayRole).toString().contains(query, Qt::CaseInsensitive);
-            });
-            found = std::move(filtered);
-        } else {
-
-            for (int col=0;col<model->columnCount();col++) {
-                QModelIndex start = model->index(0, col);
-                QModelIndexList col_matches = model->match(start, Qt::DisplayRole, query, -1, Qt::MatchContains | Qt::MatchWrap);
-                found.append(col_matches);
-            }
-
-        }
-
-        int count = found.size();
-        m_searchBar->matchLabel->setText(found.size() ? QString::number(found.size()) : "Not found");
-
-        scrollbar->setMatches(found, model->rowCount());
-
-        lastQuery = query;
-        lastMatches = found;
-
-        currentMatch = 0;
-        select();
-
-        view->setUpdatesEnabled(true);
-        view->selectionModel()->blockSignals(false);
+        query = newQuery;
+        found.clear();
+        nextCandidate = 0;
+        m_searchBar->matchLabel->setText("Searching...");
+        searchTimer->start();
 
     }
 
 private:
+    static constexpr int SLICE_MS = 10;
+
     QString lastQuery;
     QModelIndexList lastMatches;
     MatchScrollBar* scrollbar;
 
+    QTimer* searchTimer;
+    QPointer<QAbstractItemModel> searchModel;
+    QString query;
+    QModelIndexList candidates;
+    QModelIndexList found;
+    qint64 nextCandidate = 0;
+    bool refining = false;
+
+    void searchStep() {
+
+        QAbstractItemModel* model = searchModel;
+        if (!model || model != view->model()) {
+            searchTimer->stop();
+            resetResults();
+            return;
+        }
+
+        const int rows = model->rowCount();
+        const qint64 total = refining ? candidates.size() : (qint64)rows * model->columnCount();
+
+        QElapsedTimer slice;
+        slice.start();
+
+        while (nextCandidate < total) {
+            const QModelIndex index = refining
+                ? candidates[nextCandidate]
+                : model->index(int(nextCandidate % rows), int(nextCandidate / rows));
+            nextCandidate++;
+
+            if (index.data(Qt::DisplayRole).toString().contains(query, Qt::CaseInsensitive))
+                found.append(index);
+
+            if (nextCandidate % 256 == 0 && slice.elapsed() >= SLICE_MS) return;
+        }
+
+        searchTimer->stop();
+
+        lastQuery = query;
+        lastMatches = found;
+        currentMatch = 0;
+        scrollbar->setMatches(lastMatches, rows);
+
+        if (lastMatches.empty()) m_searchBar->matchLabel->setText("Not found");
+        else {
+            view->selectionModel()->blockSignals(true);
+            select();
+            view->selectionModel()->blockSignals(false);
+            view->viewport()->update();
+        }
+
+    }
+
+    void resetResults() {
+        lastQuery.clear();
+        lastMatches.clear();
+        currentMatch = 0;
+        scrollbar->setMatches({}, 0);
+    }
+
+    void trackModel(QAbstractItemModel* model) {
+
+        if (model == searchModel) return;
+        if (searchModel) searchModel->disconnect(this);
+        searchModel = model;
+        resetResults();
+
+        auto invalidate = [this]() {
+            searchTimer->stop();
+            candidates.clear();
+            found.clear();
+            resetResults();
+            m_searchBar->matchLabel->setText("0");
+        };
+        connect(model, &QAbstractItemModel::modelReset, this, invalidate);
+        connect(model, &QAbstractItemModel::layoutChanged, this, invalidate);
+        connect(model, &QAbstractItemModel::rowsInserted, this, invalidate);
+        connect(model, &QAbstractItemModel::rowsRemoved, this, invalidate);
+
+    }
+
+    void clearSelectionQuietly() {
+        view->selectionModel()->blockSignals(true);
+        view->selectionModel()->clearSelection();
+        view->selectionModel()->blockSignals(false);
+        view->viewport()->update();
+    }
+
     void searchNext() {
+        if (lastMatches.empty()) return;
         currentMatch = (currentMatch + 1) % lastMatches.size();
         select();
     }
     
     void searchPrev() {
+        if (lastMatches.empty()) return;
         currentMatch = (currentMatch - 1 + lastMatches.size()) % lastMatches.size();
         select();
     }
@@ -237,6 +322,7 @@ private:
         if (lastMatches.empty()) return;
 
         QModelIndex idx = lastMatches[currentMatch];
+        if (idx.model() != view->model()) return;
         view->scrollTo(idx, QAbstractItemView::PositionAtCenter);
         view->selectionModel()->clearSelection();
         view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
