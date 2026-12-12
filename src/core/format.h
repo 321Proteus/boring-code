@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "tools/counter.h"
 
-#define BC_TRACE_FORMAT_VERSION 0x03
+#define BC_TRACE_FORMAT_VERSION 0x04
 
 /* Mimic of DrSyscall's drsys_param_mode_t so it's not exposed to boring */
 typedef enum {
@@ -36,11 +36,23 @@ typedef struct {
 } Header;
 #pragma pack(pop)
 
+#pragma pack(push, 1)
+typedef struct {
+    uint32_t pc_low;
+    uint16_t pc_mid;
+} bc_block_trace_x64_t;
+
+typedef struct {
+    uint32_t pc;
+} bc_block_trace_x86_t;
+#pragma pack(pop)
+
+/* Versions 2 and 3 */
 typedef struct {
     uint32_t pc_low;
     uint16_t pc_mid;
     thread_counter_t thread_id;
-} bc_block_trace_t;
+} bc_block_trace_legacy_t;
 
 typedef struct {
     uint64_t start;

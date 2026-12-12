@@ -27,6 +27,12 @@ typedef struct {
 } module_entry_t;
 
 #define TRACE_CHUNK_SIZE 10000
+
+#ifdef X64
+typedef bc_block_trace_x64_t bc_block_trace_t;
+#else
+typedef bc_block_trace_x86_t bc_block_trace_t;
+#endif
 typedef struct {
     thread_counter_t virtual_id;
 } thread_data_t;

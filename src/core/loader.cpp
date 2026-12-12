@@ -304,7 +304,10 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     const char* ptr = buffer.data();
     const char* end = ptr + buffer.size();
 
-    uint64_t trace_length = buffer.size() / sizeof(bc_block_trace_t); // Warning: rough
+    const size_t record_size = hdr.version < 4 ? sizeof(bc_block_trace_legacy_t)
+        : hdr.arch ? sizeof(bc_block_trace_x64_t) : sizeof(bc_block_trace_x86_t);
+
+    uint64_t trace_length = buffer.size() / record_size; // Warning: rough
     raw_data.steps.reserve(trace_length);
     sv.setup_job("Loading trace", trace_length);
 
@@ -329,7 +332,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
         }
         
         ptr += size;
-        prog += size / sizeof(bc_block_trace_t);
+        prog += size / record_size;
     };
 
     // bool enrique = false;
@@ -343,16 +346,24 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             case EV_BBL: {
                 if (eh.count && eh.count != hdr.chunk_size) printf("[BBL] x%d (partial flush)\n\n", eh.count);
                 else full_chunks++;
+                if (hdr.version >= 4) ptr += sizeof(thread_counter_t);
+
                 while (eh.count--) {
-                    const bc_block_trace_t* bb = reinterpret_cast<const bc_block_trace_t*>(ptr);
-                    BCAddr addr = (BCAddr)bb->pc_low | ((BCAddr)bb->pc_mid << 32);
+                    BCAddr addr;
+                    if (record_size == sizeof(bc_block_trace_x86_t)) {
+                        addr = reinterpret_cast<const bc_block_trace_x86_t*>(ptr)->pc;
+                    } else {
+                        // The version 3 record starts with the same two fields
+                        const bc_block_trace_x64_t* bb = reinterpret_cast<const bc_block_trace_x64_t*>(ptr);
+                        addr = (BCAddr)bb->pc_low | ((BCAddr)bb->pc_mid << 32);
+                    }
                     // if (!(addr % 100000 == 0 || addr % 0x100000 == 0)) {
                     //     printf("0x%8tX: Freaky addr %16zX\n", ptr-buffer.data(), addr);
                     //     enrique = true;
                     // }
                     BCInsertionResult r = db.store.insert_basic_block("", addr);
                     raw_data.push_object(r.id);
-                    ptr += sizeof(bc_block_trace_t);
+                    ptr += record_size;
 
                     sv.update_job_progress(prog++);
                 }
@@ -366,7 +377,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 for (int i=0;i<eh.count;i++) {
                     const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
                     ptr += sizeof(bc_syscall_arg_t);
-                    prog += sizeof(bc_syscall_arg_t) / sizeof(bc_block_trace_t);
+                    prog += sizeof(bc_syscall_arg_t) / record_size;
 
                     BCSyscallArg sa;
                     sa.ordinal    = a->ordinal;
@@ -391,7 +402,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 for (int i=0;i<eh.count;i++) {
                     const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
                     ptr += sizeof(bc_syscall_arg_t);
-                    prog += sizeof(bc_syscall_arg_t) / sizeof(bc_block_trace_t);
+                    prog += sizeof(bc_syscall_arg_t) / record_size;
 
                     if (a->ordinal == -1) pca.push_back(BCSyscallArg { 0, a->value, -1, a->size, a->mode });
                     else for (BCSyscallArg& pa : pca) {
@@ -433,7 +444,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
                 int total_size = sizeof(bc_module_trace_t) + mod->strings_size;
 
-                prog += (total_size / sizeof(bc_block_trace_t));
+                prog += (total_size / record_size);
                 sv.update_job_progress(prog);
 
                 break;

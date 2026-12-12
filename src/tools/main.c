@@ -40,6 +40,19 @@ static char             module_path[128];
 
 static drvector_t       syscall_defs;
 
+static void write_bbl_chunk(const void* records, size_t count) {
+
+    bc_trace_event_header_t header = { 0xFF, EV_BBL, (uint16_t)count };
+    thread_counter_t vid = get_tls_vid(tls_raw_base, tls_raw_offset);
+
+    dr_mutex_lock(write_lock);
+    dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
+    dr_write_file(out_file, &vid, sizeof(vid));
+    dr_write_file(out_file, records, count * sizeof(bc_block_trace_t));
+    dr_mutex_unlock(write_lock);
+
+}
+
 static void flush_buf_part(void* drcontext) {
 
     void* base = drx_buf_get_buffer_base(drcontext, trace_buf);
@@ -52,8 +65,7 @@ static void flush_buf_part(void* drcontext) {
     size_t rem_count = (int)(remaining / sizeof(bc_block_trace_t));
     // dr_printf("Flushing %d buffer entries\n", rem_count);
 
-    bc_trace_event_header_t part_header = { 0xFF, EV_BBL, rem_count };
-    write_event(drcontext, base, remaining, part_header);
+    write_bbl_chunk(base, rem_count);
 
     drx_buf_set_buffer_ptr(drcontext, trace_buf, base);
 
@@ -115,7 +127,7 @@ static const char* get_event_type_name(bc_trace_event_type_t type) {
 }
 
 void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_t header) {
-    if (header.type != EV_BBL) flush_buf_part(drcontext);
+    flush_buf_part(drcontext);
 
     dr_mutex_lock(write_lock);
     dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
@@ -129,8 +141,7 @@ static void on_buf_full(void* drcontext, void* buf_base, size_t size) {
 
     int count = (int)(size / sizeof(bc_block_trace_t));
 
-    bc_trace_event_header_t header = { 0xFF, EV_BBL, count };
-    write_event(drcontext, buf_base, size, header);
+    write_bbl_chunk(buf_base, count);
 
     if (max_trace_size > 0 && dr_atomic_add32_return_sum(&trace_size, count) >= max_trace_size) {
         if (dr_atomic_add32_return_sum(&thread_exit, 1) == 1) {
@@ -244,12 +255,12 @@ static void record_bbl(app_pc pc) {
     void* drcontext = dr_get_current_drcontext();
 
     bc_block_trace_t tr;
+#ifdef X64
     tr.pc_low = (uint32_t)(uintptr_t)pc;
-#ifdef X86_64
     tr.pc_mid = (uint16_t)((uintptr_t)pc >> 32);
+#else
+    tr.pc = (uint32_t)(uintptr_t)pc;
 #endif
-
-    tr.thread_id = get_tls_vid(tls_raw_base, tls_raw_offset);
 
     void* ptr = drx_buf_get_buffer_ptr(drcontext, trace_buf);
     void *base = drx_buf_get_buffer_base(drcontext, trace_buf);
