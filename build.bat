@@ -1,10 +1,10 @@
 @echo off
 setlocal enabledelayedexpansion
 
-set QT6_PATH="C:\Qt\6.11.1\msvc2022_64"
-set VCPKG_PATH="C:\vcpkg"
-set DYNAMORIO_PATH="C:\drio"
-set VULKAN_PATH="C:\VulkanSDK\1.4.350.0"
+set "QT6_PATH=C:\Qt\6.11.1\msvc2022_64"
+set "VCPKG_PATH=C:\vcpkg"
+set "DYNAMORIO_PATH=C:\drio"
+set "VULKAN_PATH=C:\VulkanSDK\1.4.350.0"
 
 if "%1"=="" (
     echo Usage: build.bat ^<preset^> [--rebuild]
@@ -59,6 +59,12 @@ if errorlevel 1 exit /b 1
 
 cmake --build build\%PRESET% --parallel %NUMBER_OF_PROCESSORS%
 if errorlevel 1 exit /b 1
+
+rem The GUI is only built for 64-bit
+if "%PRESET%"=="windows-x64" (
+    call %QT6_PATH%\bin\windeployqt.exe "%cd%\build\%PRESET%\src\gui\BoringCode.exe"
+    if errorlevel 1 exit /b 1
+)
 
 echo Updating .clangd...
 copy .clangd_template .clangd
