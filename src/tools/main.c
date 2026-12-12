@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include "dr_api.h"
 #include "dr_defines.h"
 #include "drmemory_framework.h"
@@ -129,7 +128,7 @@ static void event_thread_exit(void* drcontext) {
     void* base = drx_buf_get_buffer_base(drcontext, trace_buf);
     void* ptr = drx_buf_get_buffer_ptr(drcontext, trace_buf);
 
-    printf("Base: %p, ptr: %p\n", base, ptr);
+    dr_printf("Base: %p, ptr: %p\n", base, ptr);
 
     flush_buf_part(drcontext);
 
@@ -255,9 +254,9 @@ static void save_exception(bc_exception_trace_t e, thread_id_t global_id) {
     dr_fprintf(STDERR, "Exception %X\n", e.code);
     char buf[256];
     int l = dr_snprintf(buf, sizeof(buf), 
-        "Thread %d (vid %d) Exception %X at %X\n"
-        "EAX: %X EBX: %X ECX: %X EDX: %X\n"
-        "ESI: %X EDI: %X EBP: %X ESP: %X\n",
+        "Thread %d (vid %d) Exception %X at %llX\n"
+        "EAX: %llX EBX: %llX ECX: %llX EDX: %llX\n"
+        "ESI: %llX EDI: %llX EBP: %llX ESP: %llX\n",
         global_id, e.thread_id, e.code, e.pc,
         e.xax, e.xbx, e.xcx, e.xdx,
         e.xsi, e.xdi, e.xbp, e.xsp);
@@ -369,7 +368,11 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
     if (drreg_init(&drreg_opts) != DRREG_SUCCESS) DR_ASSERT_MSG(false, "drreg_init() failed");
 
     drsys_options_t drsys_opts = { 0 }; drsys_opts.struct_size = sizeof(drsys_options_t);
-    if (drsys_init(id, &drsys_opts) != DRMF_SUCCESS) DR_ASSERT_MSG(false, "drsys_init() failed");
+    drmf_status_t drsys_status = drsys_init(id, &drsys_opts);
+    if (drsys_status == DRMF_WARNING_UNSUPPORTED_KERNEL)
+        dr_fprintf(STDERR, "Warning: Dr. Syscall does not support this OS version, syscall data may be incomplete\n");
+    else if (drsys_status != DRMF_SUCCESS)
+        DR_ASSERT_MSG(false, "drsys_init() failed");
 
     if (!dr_raw_tls_calloc(&tls_raw_base, &tls_raw_offset, 1, 0))
         DR_ASSERT_MSG(false, "Failed to allocate TLS buffer");
@@ -392,11 +395,11 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
 
     if (main_mod) {
 
-        const char* path = main_mod->full_path; 
+        const char* path = main_mod->full_path;
 
         char buf[256];
         int l = dr_snprintf(buf, sizeof(buf),
-        "Starting analysis of target \"%s\"\nArgs: max_trace_size=%llu, copy_modules=%s\n", path, max_trace_size, (copy_modules ? "true" : "false"));
+        "Starting analysis of target \"%s\"\nArgs: max_trace_size=%d, copy_modules=%s\n", path, max_trace_size, (copy_modules ? "true" : "false"));
         dr_write_file(log_file, buf, l);
 
         hdr = create_header(path);
@@ -414,7 +417,6 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
         if (!custom_name) sprintf(trace_name, "bctrace.bin");
 
     }
-
     dr_free_module_data(main_mod);
 
     if (copy_modules) {
@@ -447,5 +449,9 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
     drmgr_register_pre_syscall_event(event_pre_syscall);
     drmgr_register_post_syscall_event(event_post_syscall);
 
+#ifdef _WIN32
+    dr_register_exit_event(event_exit);
+#else
     drmgr_register_exit_event(event_exit);
+#endif
 }
