@@ -22,6 +22,10 @@
 #include <QAbstractItemModel>
 #include <QClipboard>
 #include <QShortcut>
+#include <QApplication>
+#include <QTreeWidget>
+#include <QListWidget>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <zlib.h>
@@ -47,17 +51,7 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     
     setAcceptDrops(true);
 
-    QShortcut* copyShortcut = new QShortcut(QKeySequence::Copy, ui->CodeView);
-
-    connect(copyShortcut, &QShortcut::activated, this, [this]() {
-        QStringList lines;
-
-        for (QListWidgetItem* item : ui->CodeView->selectedItems()) {
-            lines << item->text();
-        }
-        
-        QApplication::clipboard()->setText(lines.join("\n"));
-    });
+    setupShortcuts();
 
     QtUI qtui {
         ui->TraceView,
@@ -82,6 +76,54 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
         loadTraceAsync(QString::fromStdString(session.get<std::string>("path")));
     }
 
+}
+
+void MainWindow::setupShortcuts() {
+    QShortcut* copyShortcut = new QShortcut(QKeySequence::Copy, this);
+    connect(copyShortcut, &QShortcut::activated, this, &MainWindow::copySelection);
+}
+
+void MainWindow::copySelection() {
+
+    QWidget* fw = QApplication::focusWidget();
+    if (!fw) return;
+
+    auto focused = [&](QWidget* w) { return fw == w || w->isAncestorOf(fw); };
+    QStringList lines;
+
+    if (focused(ui->CodeView)) {
+
+        QList<QListWidgetItem*> items = ui->CodeView->selectedItems();
+        std::sort(items.begin(), items.end(), [&](QListWidgetItem* a, QListWidgetItem* b) {
+            return ui->CodeView->row(a) < ui->CodeView->row(b);
+        });
+        
+        for (QListWidgetItem* item : items) lines << item->text();
+
+    } else if (focused(ui->TraceView)) {
+
+        QModelIndexList idx = ui->TraceView->selectionModel()->selectedIndexes();
+        std::sort(idx.begin(), idx.end(), [](const QModelIndex& a, const QModelIndex& b) {
+            return a.row() != b.row() ? a.row() < b.row() : a.column() < b.column();
+        });
+
+        QStringList cells; int row = -1;
+        for (const QModelIndex& i : idx) {
+            if (i.row() != row && row != -1) { lines << cells.join('\t'); cells.clear(); }
+            row = i.row();
+            cells << i.data(Qt::DisplayRole).toString();
+        }
+
+        if (!cells.isEmpty()) lines << cells.join('\t');
+
+    } else if (focused(ui->DetailsView)) {
+
+        for (QTreeWidgetItem* item : ui->DetailsView->selectedItems())
+            lines << QString("%1\t%2").arg(item->text(0), item->text(1));
+
+    }
+
+    if (!lines.isEmpty()) QApplication::clipboard()->setText(lines.join("\n"));
 }
 
 MainWindow::~MainWindow()
