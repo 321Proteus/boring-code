@@ -80,7 +80,7 @@ void resolve_cross_module_symbols(BCDatabase& db, const BCCodeProviderRegistry& 
             unique = obj.symbol + " (" + std::to_string(n) + ")";
         }
 
-        if (unique != obj.name) db.store.rename(obj.name, unique);
+        if (unique != obj.name) db.store.rename(obj.id, unique);
     };
 
     sv.setup_job("Resolving cross-module symbols",

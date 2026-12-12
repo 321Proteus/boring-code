@@ -87,7 +87,7 @@ public:
             BCObject* obj = db->store.get(id);
 
             if (obj) {
-                db->store.rename(obj->name, value.toString().toStdString());
+                db->store.rename(id, value.toString().toStdString());
                 emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
                 return true;
             }

@@ -219,14 +219,25 @@ const BCSyscallDef& BCObjectStore::get_or_create_def(uint32_t def_id) {
     return syscall_defs_[def_id] = { def_id, fallback_syscall_name(def_id) };
 }
 
-void BCObjectStore::rename(std::string old_name, const std::string& new_name) {
-    if (old_name == new_name) return;
+void BCObjectStore::rename(BCObjectId id, const std::string& new_name) {
+    BCObject* obj = get(id);
+    if (!obj || obj->name == new_name) return;
 
-    BCObjectId id = names_.at(old_name);
-    names_.erase(old_name);
+    auto it = names_.find(obj->name);
+    if (it != names_.end() && it->second == id) {
+        names_.erase(it);
+
+        // Syscall instances share names
+        for (auto const& other : syscalls_) {
+            if (other->id != id && other->name == obj->name) {
+                names_[obj->name] = other->id;
+                break;
+            }
+        }
+    }
+
     names_[new_name] = id;
-
-    get(id)->name = new_name;
+    obj->name = new_name;
 }
 
 void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
