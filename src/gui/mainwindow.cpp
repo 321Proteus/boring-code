@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 #include "panel.hpp"
+#include "view_actions.hpp"
 
 MainWindow::MainWindow(Session& sess, QWidget *parent)
     : QMainWindow(parent), session(sess)
@@ -66,8 +67,8 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     session.details_view = view.get();
     session.status_view = view.get();
     
-    TracePanel* trace_panel = new TracePanel(ui->rightLayout, ui->TraceView);
-    CodePanel* code_panel = new CodePanel(ui->leftLayout, ui->CodeView);
+    PanelWidget::attach(ui->TraceView);
+    PanelWidget::attach(ui->CodeView);
 
     ui->TraceView->horizontalHeader()->setVisible(true);
 
@@ -78,51 +79,7 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
 }
 
 void MainWindow::setupShortcuts() {
-    QShortcut* copyShortcut = new QShortcut(QKeySequence::Copy, this);
-    connect(copyShortcut, &QShortcut::activated, this, &MainWindow::copySelection);
-}
-
-void MainWindow::copySelection() {
-
-    QWidget* fw = QApplication::focusWidget();
-    if (!fw) return;
-
-    auto focused = [&](QWidget* w) { return fw == w || w->isAncestorOf(fw); };
-    QStringList lines;
-
-    if (focused(ui->CodeView)) {
-
-        QList<QListWidgetItem*> items = ui->CodeView->selectedItems();
-        std::sort(items.begin(), items.end(), [&](QListWidgetItem* a, QListWidgetItem* b) {
-            return ui->CodeView->row(a) < ui->CodeView->row(b);
-        });
-        
-        for (QListWidgetItem* item : items) lines << item->text();
-
-    } else if (focused(ui->TraceView)) {
-
-        QModelIndexList idx = ui->TraceView->selectionModel()->selectedIndexes();
-        std::sort(idx.begin(), idx.end(), [](const QModelIndex& a, const QModelIndex& b) {
-            return a.row() != b.row() ? a.row() < b.row() : a.column() < b.column();
-        });
-
-        QStringList cells; int row = -1;
-        for (const QModelIndex& i : idx) {
-            if (i.row() != row && row != -1) { lines << cells.join('\t'); cells.clear(); }
-            row = i.row();
-            cells << i.data(Qt::DisplayRole).toString();
-        }
-
-        if (!cells.isEmpty()) lines << cells.join('\t');
-
-    } else if (focused(ui->DetailsView)) {
-
-        for (QTreeWidgetItem* item : ui->DetailsView->selectedItems())
-            lines << QString("%1\t%2").arg(item->text(0), item->text(1));
-
-    }
-
-    if (!lines.isEmpty()) QApplication::clipboard()->setText(lines.join("\n"));
+    ViewActions::installCopy(this);  // Ctrl+C for whichever item view has focus
 }
 
 MainWindow::~MainWindow()
@@ -268,6 +225,28 @@ void MainWindow::loadTraceAsync(QString path) {
         worker_thread, &QObject::deleteLater);
 
     worker_thread->start();
+}
+
+void MainWindow::jumpToObject(quint64 rawId) {
+
+    BCDatabase* db = session.database.get();
+    if (!db) return;
+
+    const BCObjectId target(rawId);
+    const auto& steps = db->trace.steps;
+
+    for (size_t row = 0; row < steps.size(); row++) {
+        if (get_id(steps[row]) != target) continue;
+
+        ui->tabWidget->setCurrentIndex(0);
+        QModelIndex idx = ui->TraceView->model()->index((int)row, 0);
+        ui->TraceView->selectRow((int)row);
+        ui->TraceView->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+        ui->TraceView->setFocus();
+        return;
+    }
+
+    session.status_view->show_error("This block does not appear in the trace");
 }
 
 void MainWindow::onTraceContextMenu(const QPoint& pos) {

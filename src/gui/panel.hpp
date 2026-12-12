@@ -1,3 +1,5 @@
+#pragma once
+
 #include <QWidget>
 #include <QAbstractItemView>
 #include <QLabel>
@@ -15,6 +17,10 @@
 #include <QPushButton>
 #include <qevent.h>
 #include <QHeaderView>
+#include <QListView>
+#include <QTreeView>
+#include <QPointer>
+#include <QTimer>
 #include <QPointer>
 #include <QTimer>
 #include <iterator>
@@ -111,6 +117,25 @@ private:
 class PanelWidget : public QWidget {
     Q_OBJECT
 public:
+    // Adds the find bar (Ctrl+F), match markers and scrolling to any item view that already sits in
+    // a layout. This is all a new view needs to support searching:
+    //     PanelWidget::attach(myTableView);
+    static PanelWidget* attach(QAbstractItemView* view) {
+        QWidget* host = view->parentWidget();
+        QLayout* layout = host ? findLayoutOf(host->layout(), view) : nullptr;
+        if (!layout) {
+            qWarning("PanelWidget::attach: the view must be placed in a layout first");
+            return nullptr;
+        }
+        return new PanelWidget(layout, view);
+    }
+
+    // Call when rows were hidden/shown without the model knowing (e.g. a filter), so old matches go away
+    void refreshSearch() {
+        resetResults();
+        search();
+    }
+
     explicit PanelWidget(QLayout* parent = nullptr, QAbstractItemView* view = nullptr)
         : QWidget(parent->parentWidget()), view(view) {
 
@@ -118,8 +143,8 @@ public:
         parent->replaceWidget(view, this);
         view->setParent(this);
 
-        QBoxLayout* parentBox = qobject_cast<QBoxLayout*>(parent);
-        parentBox->setStretch(parentBox->indexOf(this), 1);
+        if (QBoxLayout* parentBox = qobject_cast<QBoxLayout*>(parent))
+            parentBox->setStretch(parentBox->indexOf(this), 1);
 
         if (QTableView* tableView = qobject_cast<QTableView*>(view)) {
             QHeaderView* header = tableView->horizontalHeader();
@@ -213,6 +238,22 @@ private slots:
     }
 
 private:
+    static QLayout* findLayoutOf(QLayout* layout, QWidget* widget) {
+        if (!layout) return nullptr;
+        if (layout->indexOf(widget) >= 0) return layout;
+        for (int i = 0; i < layout->count(); i++)
+            if (QLayout* sub = layout->itemAt(i)->layout())
+                if (QLayout* found = findLayoutOf(sub, widget)) return found;
+        return nullptr;
+    }
+
+    static bool rowHidden(QAbstractItemView* v, const QModelIndex& i) {
+        if (auto* t = qobject_cast<QTableView*>(v)) return t->isRowHidden(i.row());
+        if (auto* l = qobject_cast<QListView*>(v))  return l->isRowHidden(i.row());
+        if (auto* t = qobject_cast<QTreeView*>(v))  return t->isRowHidden(i.row(), i.parent());
+        return false;
+    }
+
     static constexpr int SLICE_MS = 10;
 
     QString lastQuery;
@@ -248,7 +289,7 @@ private:
                 : model->index(int(nextCandidate % rows), int(nextCandidate / rows));
             nextCandidate++;
 
-            if (index.data(Qt::DisplayRole).toString().contains(query, Qt::CaseInsensitive))
+            if (!rowHidden(view, index) && index.data(Qt::DisplayRole).toString().contains(query, Qt::CaseInsensitive))
                 found.append(index);
 
             if (nextCandidate % 256 == 0 && slice.elapsed() >= SLICE_MS) return;
@@ -332,18 +373,4 @@ private:
     QAbstractItemView* view;
     SearchBarWidget* m_searchBar;
     int currentMatch;
-};
-
-class TracePanel : public PanelWidget {
-    Q_OBJECT
-public:
-    explicit TracePanel(QLayout* parent, QTableView* view)
-        : PanelWidget(parent, view) {}
-};
-
-class CodePanel : public PanelWidget {
-    Q_OBJECT
-public:
-    explicit CodePanel(QLayout* parent, QListWidget* view)
-        : PanelWidget(parent, view) {}
 };

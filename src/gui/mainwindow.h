@@ -24,11 +24,11 @@ public:
 
 private:
     void setupShortcuts();
-    void copySelection();
 
 private slots:
     void onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected);
     void onTraceContextMenu(const QPoint& pos);
+    void jumpToObject(quint64 rawId);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
