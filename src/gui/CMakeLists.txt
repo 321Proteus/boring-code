@@ -21,6 +21,8 @@ set(APP_QT_SOURCES
     mainwindow.ui
 
     panel.hpp
+    view_actions.hpp
+    featured_panel.hpp
     trace_model.hpp
     view.cpp
     view.hpp

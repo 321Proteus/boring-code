@@ -72,6 +72,10 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
 
     ui->TraceView->horizontalHeader()->setVisible(true);
 
+    featured_panel = new FeaturedPanel(ui->tab_2);
+    ui->gridLayout_2->addWidget(featured_panel);
+    connect(featured_panel, &FeaturedPanel::entryActivated, this, &MainWindow::jumpToObject);
+
     if (session.has("path")) {
         loadTraceAsync(QString::fromStdString(session.get<std::string>("path")));
     }
@@ -210,6 +214,7 @@ void MainWindow::loadTraceAsync(QString path) {
             ui->ProgressText->setText("Idle");
 
             session.trace_view->show_trace(session.database.get());
+            featured_panel->setEntries(*session.database, session.featured);
             connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,
                     this, &MainWindow::onSelectionChanged);
 

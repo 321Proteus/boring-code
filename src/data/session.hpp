@@ -3,6 +3,7 @@
 #include "core/database.hpp"
 #include "core/loader.hpp"
 #include "data/provider.hpp"
+#include "data/featured.hpp"
 #include "core/view.hpp"
 #include "providers/direct.hpp"
 #include <map>
@@ -22,6 +23,7 @@ public:
     BCStatusViewModel* status_view = nullptr;
 
     std::unique_ptr<BCCodeProviderRegistry> provider_registry;
+    std::vector<BCFeaturedEntry> featured;
 
     uint32_t checksum;
 
@@ -60,6 +62,7 @@ public:
         this->checksum = database->crc_hash;
         provider_registry = std::make_unique<BCCodeProviderRegistry>(resolve_modules(path, *database, sv));
         resolve_cross_module_symbols(*database, *provider_registry, sv);
+        featured = compute_featured(*database, provider_registry.get(), sv);
         
     }
 

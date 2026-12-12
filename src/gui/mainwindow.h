@@ -1,6 +1,7 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
+#include "gui/featured_panel.hpp"
 #include "view.hpp"
 #include "worker.hpp"
 #include "data/session.hpp"
@@ -35,6 +36,7 @@ protected:
     void dropEvent(QDropEvent* event) override;
 
 private:
+    FeaturedPanel* featured_panel;
     Ui::MainWindow *ui;
     Session& session;
     QThread* worker_thread = nullptr;

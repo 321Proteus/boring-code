@@ -191,8 +191,6 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
                     fmt("every ~%.1f steps (+-%.1f), %u times", g->second.m, sd, g->second.n + 1) });
         }
 
-        if (obj->starred) starred.push_back({ obj, 1.0, "starred" });
-
         sv.update_job_progress(progress++);
     }
 

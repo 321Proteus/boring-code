@@ -59,7 +59,7 @@ public:
     std::vector<Neighbor> prevs;
     std::vector<Neighbor> nexts;
     
-    RankedValue<uint32_t> usage_count;
+    RankedValue<uint32_t> usage_count = { 0, -1.0 };
 
     // Resolved export/symbol this object is entered at, e.g. "ntdll.dll!NtCreateFile".
     // Only set for objects entered from another module. Empty if unresolved
