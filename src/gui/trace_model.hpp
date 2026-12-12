@@ -64,7 +64,6 @@ public:
             }
         }
         if (role == Qt::UserRole) {
-            qDebug() << id.index() << (uint8_t)id.type();
             return QVariant((quint64)id.raw);
         }
         return {};
