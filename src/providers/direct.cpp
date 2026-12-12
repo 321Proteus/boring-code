@@ -46,6 +46,7 @@ struct MappedFile::Impl {
 };
 
 MappedFile::MappedFile(const std::string& path) {
+    impl_ = new Impl{};
     impl_->file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     size_ = GetFileSize((HANDLE)impl_->file, NULL);
 
@@ -55,8 +56,8 @@ MappedFile::MappedFile(const std::string& path) {
 
 MappedFile::~MappedFile() {
     if (data_) UnmapViewOfFile(data_);
-    if (impl_->mapping) CloseHandle((HANDLE)impl_->mapping);
-    if (impl_->file) CloseHandle((HANDLE)impl_->file);
+    if (impl_->mapping != NULL) CloseHandle((HANDLE)impl_->mapping);
+    if (impl_->file != INVALID_HANDLE_VALUE) CloseHandle((HANDLE)impl_->file);
 }
 
 #endif
@@ -68,15 +69,18 @@ BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, 
     int mr_progress = 0;
 
     std::filesystem::path p(path);
-    std::string dirname = p.filename(); dirname += ".modules";
+    std::string dirname = std::filesystem::path(p.filename().string() + ".modules").string();
     std::filesystem::path mod_dir = p.parent_path() / dirname;
-    printf("Freaky path: %s\n", mod_dir.c_str());
+    printf("Module path: %s\n", mod_dir.u8string().c_str());
 
     for (const auto& mod : db.store.modules()) {
 
-        char buf[128];
-        sprintf(buf, "%04d_%s", mod->index, mod->name.c_str());
-        std::string target_path = mod_dir / std::string(buf);
+        char prefix[5];
+        snprintf(prefix, sizeof(prefix), "%04d", mod->index);
+        std::string buf = std::string(prefix) + "_" + mod->name;
+        std::string target_path = std::filesystem::path(mod_dir / std::string(buf)).u8string();
+
+        printf("Target: %s\n", target_path.c_str());
 
         if (!std::filesystem::exists(target_path)) {
             printf("Warning: Module %s not found in the modules directory, falling back to loading from OS path %s\n",
