@@ -23,6 +23,9 @@ else()
     set_target_properties(boringtool PROPERTIES OUTPUT_NAME "boringtool")
 endif()
 
+target_compile_definitions(boringtool PRIVATE DR_DO_NOT_DEFINE_bool)
+target_compile_options(boringtool PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/FIstdbool.h,-includestdbool.h>)
+
 cmake_path(GET DynamoRIO_DIR PARENT_PATH DR_EXT)
 cmake_path(APPEND DR_EXT "ext")
 
