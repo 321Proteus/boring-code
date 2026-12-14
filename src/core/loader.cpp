@@ -221,8 +221,8 @@ BCTrace build_chains(BCDatabase& db, const BCTrace& input, BCStatusViewModel& sv
 BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
     BCTrace t = src;
     uint32_t loop_id = db.store.loops().size() + 1;
+    sv.setup_job("Collapsing loops", MAX_LOOP_SIZE * 100);
     for (int s=1;s<=MAX_LOOP_SIZE;s++) {
-        sv.setup_job("Collapsing loops (window size " + std::to_string(s) + ")", t.size());
         std::vector<BCObjectId> flat = flatten(t);
         BCTrace stage;
         const uint64_t n = flat.size();
@@ -232,6 +232,8 @@ BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
         int loops_found = 0;
         int instances_found = 0;
         const BCObjectId* data = flat.data();
+        uint64_t next_report = 0;
+        
         while (i < n) {
             if (i + 2*s <= n &&
                 memcmp(data + i, data + i+s, s * sizeof(BCObjectId)) == 0) {
@@ -258,7 +260,10 @@ BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
                 stage.push_object(data[i]);
                 i++;
             }
-            sv.update_job_progress(i);
+            if ((uint64_t)i >= next_report) {
+                sv.update_job_progress((s - 1) * 100 + 100ull * i / n);
+                next_report = i + n / 100 + 1;
+            }
         }
         int prev_idx = 0;
         for (auto& step : stage.steps) {
@@ -281,6 +286,7 @@ BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
         // printf("Size %d: Found %d loops with %d usages and %d total iterations (vec size %zu)\n",
         //     s, loops_found, instances_found, total_its, t.steps.size());
     }
+    sv.update_job_progress(MAX_LOOP_SIZE * 100);
     printf("Found %zu loops and compressed down to %zu lines of trace\n", db.store.loops().size(), t.size());
     return t;
 }
@@ -575,6 +581,8 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     db.find_hot_cold_blocks(sv);
 
     std::ofstream out("final_timeline.txt");
+    sv.setup_job("Writing the timeline", t3.steps.size());
+    uint64_t written = 0;
     
     for (const BCTraceStep& s : t3.steps) {
         std::visit(Overload {
@@ -585,7 +593,9 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 out << db.store.get_loop(li.loop_id)->name << " x" << li.iterations << '\n';
             }
         }, s);
+        if ((++written & 0xFFFF) == 0) sv.update_job_progress(written);
     }
+    sv.update_job_progress(t3.steps.size());
 
     std::cout << "Output trace saved\n";
 

@@ -91,8 +91,7 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
         if (o->usage_count.value > 0) candidates.push_back(o.get());
     }
 
-    sv.setup_job("Finding featured blocks", db.trace.size() + candidates.size());
-    uint64_t progress = 0;
+    sv.setup_job("Measuring block rhythms", db.trace.steps.size());
 
     struct Gaps { uint32_t last = 0; uint32_t n = 0; double m = 0, m2 = 0; };
     std::unordered_map<BCObjectId, Gaps> gaps;
@@ -109,10 +108,20 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
             g.m2 += delta * (d - g.m);
         }
         g.last = (uint32_t)(i + 1);
-        if ((i & 0xFFFF) == 0) sv.update_job_progress(progress + i);
+        if ((i & 0xFFFF) == 0) sv.update_job_progress(i);
+    }
+    sv.update_job_progress(db.trace.steps.size());
+
+    std::vector<uint64_t> weights;
+    weights.reserve(candidates.size());
+    uint64_t total = 0, progress = 0;
+
+    for (const BCObject* obj : candidates) {
+        weights.push_back(obj->get_code_addrs().size() + 1);
+        total += weights.back();
     }
 
-    progress += db.trace.steps.size();
+    sv.setup_job("Finding featured blocks", total);
 
     BCRuleSet builtin;
     if (!opts.rules) {
@@ -124,7 +133,9 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
     std::vector<Pick> large, frequent, central, suspicious, repetitive, starred, matched;
     std::unordered_map<BCObjectId, uint32_t> instr_counts;
 
-    for (BCObject* obj : candidates) {
+    for (std::size_t c = 0; c < candidates.size(); c++) {
+
+        BCObject* obj = candidates[c];
 
         if (registry) {
             CodeInfo ci = scan_code(*obj, *registry, store, rules, opts.accesses);
@@ -165,7 +176,8 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
                     fmt("every ~%.1f steps (+-%.1f), %u times", g->second.m, sd, g->second.n + 1) });
         }
 
-        sv.update_job_progress(progress++);
+        progress += weights[c];
+        sv.update_job_progress(progress);
     }
 
     std::unordered_map<BCObjectId, BCFeaturedEntry> merged;
@@ -221,6 +233,5 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
         return a.score != b.score ? a.score > b.score : a.id < b.id;
     });
 
-    sv.update_job_progress(db.trace.size() + candidates.size());
     return out;
 }

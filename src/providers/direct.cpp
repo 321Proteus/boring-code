@@ -74,6 +74,7 @@ BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, 
     printf("Module path: %s\n", mod_dir.u8string().c_str());
 
     for (const auto& mod : db.store.modules()) {
+        sv.update_job_progress(mr_progress++);    // modules that fail count too
 
         char prefix[5];
         snprintf(prefix, sizeof(prefix), "%04d", mod->index);
@@ -110,8 +111,7 @@ BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, 
         } catch (const std::runtime_error& e) {
             printf("Failed to register module %s\n", e.what());
         }
-
-        sv.update_job_progress(mr_progress++);
     }
+    sv.update_job_progress(mr_progress);
     return registry;
 }

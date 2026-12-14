@@ -249,8 +249,6 @@ void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
         obj->nexts.clear();
     }
 
-    size_t progress = 0;
-
     for (auto& [from_id, targets] : next_map) {
 
         BCObject* from_obj = store.get(from_id);
@@ -264,9 +262,6 @@ void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
 
             v.push_back(Neighbor { to_id, to_obj->name, count });
         }
-
-        progress++;
-        sv.update_job_progress(progress);
     }
 
     for (auto& [to_id, sources] : prev_map) {
@@ -283,8 +278,6 @@ void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
             vec.push_back(Neighbor{ from_id, from_obj->name, count });
         }
     }
-
-    sv.update_job_progress(next_map.size());
 }
 
 void BCDatabase::apply_trace(const BCTrace& trace) {
