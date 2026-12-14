@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/object.hpp"
+#include "data/rules.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@ enum class BCFeatureKind : uint8_t {
     Suspicious,  // syscall neighbours, Heaven's Gate, anti-analysis instructions etc
     Repetitive,  // reappears at regular intervals (unpacking/decryption loops, dispatchers)
     Starred,     // marked by the analyst (coming soon)
+    Matched,     // picked by a "match" rule
     Count
 };
 
@@ -51,6 +53,8 @@ struct BCFeaturedOptions {
     uint32_t repeat_min_count   = 8;    // occurrences needed to judge regularity
     double   repeat_min_gap     = 2.0;  // mean distance in trace steps (1 = back-to-back, loops handle that)
     double   repeat_max_cv      = 0.30; // max (std dev / mean) of the distances between occurrences
+    const BCRuleSet* rules      = nullptr;   // Suspicious and Matched picks. Null: the built-in rules
+    BCAccessAnalyzer accesses;               // needed by read/write rules, which never match without it
 };
 
 std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProviderRegistry* registry,

@@ -4,12 +4,16 @@
 #include "core/loader.hpp"
 #include "data/provider.hpp"
 #include "data/featured.hpp"
+#include "data/rules.hpp"
+#include "analysis/simplifier.hpp"
 #include "core/view.hpp"
 #include "providers/direct.hpp"
+#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
 #include <any>
+#include <sstream>
 #include <stdexcept>
 
 class Session {
@@ -62,8 +66,33 @@ public:
         this->checksum = database->crc_hash;
         provider_registry = std::make_unique<BCCodeProviderRegistry>(resolve_modules(path, *database, sv));
         resolve_cross_module_symbols(*database, *provider_registry, sv);
-        featured = compute_featured(*database, provider_registry.get(), sv);
+
+        BCRuleSet rules;
+        load_rules(rules, path, sv);
+        BCFeaturedOptions options;
+        options.rules = &rules;
+        if (analysis_available()) options.accesses = find_accesses;
+        else if (rules.needs_accesses())
+            sv.show_error("The rules use read or write, which need a BoringCode built with Triton");
+
+        featured = compute_featured(*database, provider_registry.get(), sv, options);
         
+    }
+
+private:
+    // The built-in rules, plus the ones in <trace path>.rules if there is such a file
+    static void load_rules(BCRuleSet& rules, const std::string& trace_path, BCStatusViewModel& sv) {
+        std::string errors;
+        rules.parse(builtin_rules(), "builtin.rules", errors);
+
+        const std::string own = trace_path + ".rules";
+        std::ifstream file(own);
+        if (file) {
+            std::stringstream text;
+            text << file.rdbuf();
+            rules.parse(text.str(), own, errors);
+        }
+        if (!errors.empty()) sv.show_error(errors);
     }
 
 };

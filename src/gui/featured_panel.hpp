@@ -139,6 +139,7 @@ private:
             case BCFeatureKind::Suspicious: return "Syscalls, Heaven's Gate, anti-analysis instructions, computed calls into exports";
             case BCFeatureKind::Repetitive: return "Reappears at regular intervals (possible unpacking or decryption loop)";
             case BCFeatureKind::Starred:    return "Marked by you (needs project serialization)";
+            case BCFeatureKind::Matched:    return "Picked by a match rule from a custom ruleset";
             default:                        return "";
         }
     }

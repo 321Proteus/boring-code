@@ -33,6 +33,8 @@ set(CORE_SOURCES
     data/featured.cpp
     data/lookup.hpp
     data/lookup.cpp
+    data/rules.hpp
+    data/rules.cpp
 )
 
 set(APP_COMMON_SOURCES
@@ -49,7 +51,13 @@ set(APP_CLI_SOURCES
 
 set(APP_PROVIDER_DIRECT providers/direct.hpp providers/direct.cpp)
 
+# The built-in rules are compiled in as a string
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/data/builtin.rules BC_BUILTIN_RULES)
+configure_file(data/builtin_rules.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/data/builtin_rules.hpp @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/data/builtin.rules)
+
 add_library(BoringCodeCore STATIC ${CORE_SOURCES})
+target_include_directories(BoringCodeCore PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 add_library(BoringCodeAppCommon INTERFACE)
 add_library(BoringCodeDirect STATIC ${APP_PROVIDER_DIRECT})
 
@@ -58,7 +66,7 @@ target_include_directories(BoringCodeCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(BoringCodeDirect PUBLIC BoringCodeCore)
 
-target_link_libraries(BoringCodeAppCommon INTERFACE BoringCodeDirect)
+target_link_libraries(BoringCodeAppCommon INTERFACE BoringCodeDirect BoringCodeAnalysis)
 
 add_executable(BoringCodeCLI ${APP_CLI_SOURCES})
 target_link_libraries(BoringCodeCLI PRIVATE BoringCodeAppCommon)

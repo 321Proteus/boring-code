@@ -1,0 +1,4 @@
+// Generated from data/builtin.rules by CMake
+#pragma once
+
+static const char BC_BUILTIN_RULES[] = R"rules(@BC_BUILTIN_RULES@)rules";

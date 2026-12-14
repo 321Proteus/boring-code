@@ -15,6 +15,7 @@ const char* feature_name(BCFeatureKind kind) {
         case BCFeatureKind::Suspicious: return "Suspicious";
         case BCFeatureKind::Repetitive: return "Repetitive";
         case BCFeatureKind::Starred:    return "Starred";
+        case BCFeatureKind::Matched:    return "Matched";
         default:                        return "?";
     }
 }
@@ -28,80 +29,46 @@ std::string fmt(const char* f, Args... args) {
     return buf;
 }
 
-bool has(const std::string& s, const char* sub) { return s.find(sub) != std::string::npos; }
-
-bool is_register_operand(const std::string& op) {
-    // "edx", "rax", "r8d": no memory brackets, not an immediate, no far pointer
-    return !op.empty() && op.find('[') == std::string::npos && op.find(':') == std::string::npos
-        && op.compare(0, 2, "0x") != 0 && !std::isdigit((unsigned char)op[0]);
-}
-
-struct Finding { double weight; std::string reason; };
-
 struct CodeInfo {
     uint32_t instr_count = 0;
-    bool code_available = false;
-    std::vector<Finding> findings;
+    std::vector<BCRuleHit> hits;
 };
 
-void add_finding(std::vector<Finding>& v, double w, const std::string& reason) {
-    for (const Finding& f : v) if (f.reason == reason) return;
-    v.push_back({ w, reason });
-}
-
-CodeInfo scan_code(const BCObject& obj, const BCCodeProviderRegistry& registry, const BCObjectStore& store) {
+CodeInfo scan_code(const BCObject& obj, const BCCodeProviderRegistry& registry, const BCObjectStore& store,
+    const BCRuleSet& rules, const BCAccessAnalyzer& accesses) {
 
     CodeInfo info;
-    std::vector<BCAddr> addrs = obj.get_code_addrs();
-    BCInstruction last{};
-    bool have_last = false;
+    BCRuleSubject subject;
+    std::vector<std::vector<BCInstruction>> path;
+    bool x64 = false;
 
-    for (BCAddr a : addrs) {
+    for (BCAddr a : obj.get_code_addrs()) {
         BCCodeProvider* prov = registry.find(a);
         if (!prov) continue;
         std::vector<BCInstruction> bb = prov->get_bb(a);
         if (bb.empty()) continue;
 
-        info.code_available = true;
+        x64 = prov->is_64bit();
         info.instr_count += bb.size();
-
-        for (const BCInstruction& in : bb) {
-            const std::string& m = in.mnemonic;
-            const std::string& o = in.op_str;
-
-            if ((m == "ljmp" || m == "lcall" || m == "jmp" || m == "call") && has(o, ":") && o.compare(0, 2, "0x") == 0) {
-                if (o.compare(0, 5, "0x33:") == 0) add_finding(info.findings, 1.0, "Heaven's Gate (far transfer to segment 0x33)");
-                else                                  add_finding(info.findings, 0.6, "far call/jump (" + o + ")");
-            }
-            else if (m == "retf" || m == "lret")   add_finding(info.findings, 0.7, "far return (possible Heaven's Gate exit)");
-            else if (m == "sysenter" || m == "syscall") add_finding(info.findings, 0.8, "raw " + m + " instruction");
-            else if (m == "int" && (o == "0x2e" || o == "0x80")) add_finding(info.findings, 0.8, "raw syscall (int " + o + ")");
-            else if (m == "int" && o == "0x2d")    add_finding(info.findings, 0.7, "int 0x2d (debugger check)");
-            else if (m == "int3" || m == "icebp")  add_finding(info.findings, 0.5, m + " executed (debugger trick / exception)");
-            else if (m == "cpuid")                 add_finding(info.findings, 0.6, "cpuid (VM/hypervisor check)");
-            else if (m == "rdtsc" || m == "rdtscp") add_finding(info.findings, 0.6, m + " (timing check)");
-            else if (m == "in" || m == "out")      add_finding(info.findings, 0.7, "port I/O (VM backdoor)");
-            else if (m == "sidt" || m == "sgdt" || m == "sldt" || m == "str" || m == "smsw")
-                                                   add_finding(info.findings, 0.6, m + " (descriptor table read, VM check)");
-
-            if (has(o, "fs:[0xc0]"))    add_finding(info.findings, 0.9, "reads the WoW64 gate pointer (fs:[0xc0])");
-            else if (has(o, "fs:[0x30]") || has(o, "gs:[0x60]"))  add_finding(info.findings, 0.5, "reads the PEB (module walk / anti-debug)");
-
-            last = in; have_last = true;
-        }
+        subject.code.insert(subject.code.end(), bb.begin(), bb.end());
+        path.push_back(std::move(bb));
     }
 
-    // A register-computed call/jump that lands on a known export
-    if (have_last && (last.mnemonic == "call" || last.mnemonic == "jmp") && is_register_operand(last.op_str)) {
-        for (const Neighbor& n : obj.nexts) {
-            const BCObject* t = store.get(n.id);
-            if (t && !t->symbol.empty() && t->symbol.find("(approx.)") == std::string::npos) {
-                add_finding(info.findings, 0.8, "computed " + last.mnemonic + " " + last.op_str + " into " + t->symbol);
-                break;
-            }
-        }
+    subject.uses = obj.usage_count.value;
+    subject.degree = obj.prevs.size() + obj.nexts.size();
+
+    for (const Neighbor& n : obj.nexts) {
+        const BCObject* target = store.get(n.id);
+        if (!target) continue;
+        if (n.id.type() == BCObjectType::Syscall && subject.next_syscall.empty())
+            subject.next_syscall = target->name;
+        if (subject.next_export.empty() && !target->symbol.empty() && target->symbol.find("(approx.)") == std::string::npos)
+            subject.next_export = target->symbol;
     }
 
+    if (accesses && rules.needs_accesses() && !path.empty()) subject.accesses = accesses(path, x64);
+
+    info.hits = rules.evaluate(subject);
     return info;
 }
 
@@ -147,30 +114,37 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
 
     progress += db.trace.steps.size();
 
-    std::vector<Pick> large, frequent, central, suspicious, repetitive, starred;
+    BCRuleSet builtin;
+    if (!opts.rules) {
+        std::string errors;
+        if (!builtin.parse(builtin_rules(), "builtin.rules", errors)) sv.show_error(errors);
+    }
+    const BCRuleSet& rules = opts.rules ? *opts.rules : builtin;
+
+    std::vector<Pick> large, frequent, central, suspicious, repetitive, starred, matched;
     std::unordered_map<BCObjectId, uint32_t> instr_counts;
 
     for (BCObject* obj : candidates) {
 
         if (registry) {
-            CodeInfo ci = scan_code(*obj, *registry, store);
+            CodeInfo ci = scan_code(*obj, *registry, store, rules, opts.accesses);
             instr_counts[obj->id] = ci.instr_count;
 
             if (ci.instr_count >= opts.large_min_instrs)
                 large.push_back({ obj, (double)ci.instr_count, fmt("%u instructions", ci.instr_count) });
 
-            double best = 0; std::string why; size_t n = 0;
-            for (const Finding& f : ci.findings) { best = std::max(best, f.weight); why += (n++ ? "; " : "") + f.reason; }
-
-            for (const Neighbor& nb : obj->nexts) {
-                if (nb.id.type() != BCObjectType::Syscall) continue;
-                const BCObject* sc = store.get(nb.id);
-                best = std::max(best, 0.4);
-                why += (n++ ? "; " : "") + std::string("followed by syscall ") + (sc ? sc->name : "?");
-                break;
+            double best = 0; std::string why, match_why; size_t n = 0;
+            for (const BCRuleHit& hit : ci.hits) {
+                if (hit.suspicious) {
+                    best = std::max(best, hit.weight);
+                    why += (n++ ? "; " : "") + hit.reason;
+                } else {
+                    match_why += (match_why.empty() ? "" : "; ") + hit.reason;
+                }
             }
 
             if (n) suspicious.push_back({ obj, std::min(1.0, best + 0.05 * (n - 1)), why });
+            if (!match_why.empty()) matched.push_back({ obj, 1.0, match_why });
         }
 
         if (obj->usage_count.value >= opts.frequent_min_uses)
@@ -229,6 +203,7 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
     take(suspicious, BCFeatureKind::Suspicious, opts.top_per_strategy * 2, false);
     take(repetitive, BCFeatureKind::Repetitive, opts.top_per_strategy, true);
     take(starred,    BCFeatureKind::Starred,    SIZE_MAX, false);
+    take(matched,    BCFeatureKind::Matched,    SIZE_MAX, false);
 
     std::vector<BCFeaturedEntry> out;
     out.reserve(merged.size());

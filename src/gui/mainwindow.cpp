@@ -383,7 +383,13 @@ void MainWindow::loadTraceAsync(QString path) {
             view->update_job_progress(progress);
         });
 
+    connect(proxy, &QtStatusProxy::jobError,
+        this, [this](QString message) {
+            view->show_error(message.toStdString());
+        });
+
     worker_thread = new QThread;
+    worker_thread->setStackSize(64 * 1024 * 1024);      // rules may run the simplifier here
     worker = new BCWorker(session, path, proxy);
     worker->moveToThread(worker_thread);
 
