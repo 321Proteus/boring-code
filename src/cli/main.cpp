@@ -20,7 +20,11 @@ int main(int argc, char* argv[]) {
     while (true) {
 
         std::cout << "boring-code > ";
-        std::string cmd; std::cin >> cmd;
+        std::string cmd;
+        if (!(std::cin >> cmd)) {
+            std::cout << '\n';
+            break;
+        }
 
         std::string raw_args; std::getline(std::cin, raw_args);
         std::istringstream iss(raw_args);
