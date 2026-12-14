@@ -181,12 +181,12 @@ BCInsertionResult BCObjectStore::insert_module(uint32_t index, BCAddr start, BCA
 
 BCInsertionResult BCObjectStore::insert_syscall_instance(
     uint32_t def_id, bc_syscall_gateway_t gw,
-    const std::vector<BCSyscallArg>& args
+    const std::vector<BCSyscallArg>& args, std::vector<BCSyscallMem> mems
 ) {
 
     const BCSyscallDef& def = get_or_create_def(def_id);
     BCObjectId id = { next_syscall_id++, BCObjectType::Syscall };
-    std::unique_ptr<BCSyscall> obj = std::make_unique<BCSyscall>(id, def, gw, args);
+    std::unique_ptr<BCSyscall> obj = std::make_unique<BCSyscall>(id, def, gw, args, std::move(mems));
 
     if (!names_.count(def.name)) names_[def.name] = id;
     syscalls_.push_back(std::move(obj));

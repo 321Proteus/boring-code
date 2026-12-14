@@ -44,7 +44,8 @@ public:
     BCInsertionResult   insert_basic_block(const std::string& name, BCAddr addr);
     BCInsertionResult   insert_block(const std::string& name, const std::vector<BCObject*> members);
     BCInsertionResult   insert_module(uint32_t id, BCAddr start, BCAddr end, const std::string& name, const std::string& path);
-    BCInsertionResult   insert_syscall_instance(uint32_t def_id, bc_syscall_gateway_t gw, const std::vector<BCSyscallArg>& args);
+    BCInsertionResult   insert_syscall_instance(uint32_t def_id, bc_syscall_gateway_t gw, const std::vector<BCSyscallArg>& args,
+                            std::vector<BCSyscallMem> mems);
 
     void insert_syscall_def(uint32_t def_id, uint32_t sysnum, const std::string& name);
     const BCSyscallDef& get_or_create_def(uint32_t def_id);

@@ -144,10 +144,11 @@ public:
     uint32_t sysnum;
     bc_syscall_gateway_t gateway;
     std::vector<BCSyscallArg> args;
+    std::vector<BCSyscallMem> mems;
 
     BCSyscall(BCObjectId id, const BCSyscallDef& def, bc_syscall_gateway_t gw,
-        const std::vector<BCSyscallArg>& args)
-        : BCObject(id, def.name), sysnum(def.sysnum), args(args), gateway(gw) {}
+        const std::vector<BCSyscallArg>& args, std::vector<BCSyscallMem> mems)
+        : BCObject(id, def.name), sysnum(def.sysnum), gateway(gw), args(args), mems(std::move(mems)) {}
 
     BCSyscall() = default;
     

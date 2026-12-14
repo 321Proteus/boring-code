@@ -203,6 +203,26 @@ void QtViewModel::show_details(const BCSyscall& syscall) const {
 
     args_widget->setExpanded(true);
 
+    if (syscall.mems.empty()) return;
+
+    QTreeWidgetItem* mems_widget = new QTreeWidgetItem(ui.details_view);
+    mems_widget->setText(0, "Memory");
+
+    for (const BCSyscallMem& mem : syscall.mems) {
+
+        QTreeWidgetItem* el = new QTreeWidgetItem(mems_widget);
+
+        el->setText(0, QString("#%1 %2")
+            .arg(static_cast<int>(mem.ordinal))
+            .arg(mem.pre ? "in" : "out"));
+
+        el->setText(1, QString::fromStdString(
+            "0x" + to_hex(mem.addr) + " [" + std::to_string(mem.size) + "] " + preview_syscall_mem(mem)
+        ));
+    }
+
+    mems_widget->setExpanded(true);
+
 }
 
 void QtViewModel::show_trace(BCDatabase* db) const {

@@ -5,6 +5,7 @@
 
 struct syscall_cb_data_t {
     drvector_t* args;
+    drvector_t* mems;
     bool pre;
 };
 
@@ -23,48 +24,59 @@ static bool set_arg_cb(drsys_arg_t* arg, void* user_data) {
     bc_arg->size        = arg->size;
     bc_arg->mode        = (bc_syscall_arg_mode_t)arg->mode;
 
-    // if (arg->sysnum == 12) {
-    //     dr_printf("  [%s] ordinal=%d value64=0x%llx size=%u mode=%d\n",
-    //         data->pre ? "PRE" : "POST",
-    //         arg->ordinal,
-    //         (unsigned long long)arg->value64,
-    //         arg->size,
-    //         arg->mode);
-
-    // }
-
     drvector_append(data->args, bc_arg);
 
     return true;
 
 }
 
+static bc_syscall_mem_type_t translate_mem_type(drsys_param_type_t type) {
+    switch (type) {
+    case DRSYS_TYPE_CSTRING:
+    case DRSYS_TYPE_CARRAY:   return BC_MEM_STRING;
+    case DRSYS_TYPE_CWSTRING:
+    case DRSYS_TYPE_CWARRAY:  return BC_MEM_WSTRING;
+    default:                  return BC_MEM_RAW;
+    }
+}
+
+/* Every record is allocated at the full capacity, so it can be freed without its length */
+#define MEM_RECORD_ALLOC_SIZE (sizeof(bc_syscall_mem_t) + BC_SYSCALL_MEM_MAX)
+
 static bool set_memarg_cb(drsys_arg_t* arg, void* user_data) {
 
-    const int BUF_LIMIT = 64;
+    struct syscall_cb_data_t* data = (struct syscall_cb_data_t*)user_data;
 
-    if (arg->pre && arg->ordinal == -1) return true; // no retval in pre syscall
+    if (!(arg->mode & (arg->pre ? DRSYS_PARAM_IN : DRSYS_PARAM_OUT))) return true;
+    if (arg->start_addr == NULL) return true;
 
-    if (arg->type == DRSYS_TYPE_CSTRING || arg->type == DRSYS_TYPE_CARRAY) {
+    if (data->mems->entries >= UINT8_MAX) return false;
 
-        char* buf = dr_global_alloc(BUF_LIMIT);
-        dr_safe_read(arg->start_addr, BUF_LIMIT, buf, NULL);
-        buf[BUF_LIMIT-1] = '\0';
+    bc_syscall_mem_t* mem = (bc_syscall_mem_t*)dr_global_alloc(MEM_RECORD_ALLOC_SIZE);
 
-        dr_printf("Syscall %d memarg type %d: \"%s%s\" (size %d)\n", 
-            arg->sysnum, arg->type, buf, (arg->size >= BUF_LIMIT ? "..." : ""), arg->size
-        );
-        
-        dr_global_free(buf, BUF_LIMIT);
-    }
+    mem->addr     = (uint64_t)(ptr_uint_t)arg->start_addr;
+    mem->size     = arg->size > UINT32_MAX ? UINT32_MAX : (uint32_t)arg->size;
+    mem->ordinal  = (int8_t)arg->ordinal;
+    mem->mode     = (uint8_t)arg->mode;
+    mem->type     = (uint8_t)translate_mem_type(arg->type);
 
-    // bc_syscall_mem_t* memarg = (bc_syscall_mem_t*)dr_global_alloc(sizeof())
+    size_t read = 0;
+    dr_safe_read(arg->start_addr, arg->size < BC_SYSCALL_MEM_MAX ? arg->size : BC_SYSCALL_MEM_MAX,
+        mem->data, &read);
+    mem->captured = (uint16_t)read;
+
+    drvector_append(data->mems, mem);
+
     return true;
 
 }
 
 static void free_arg_info(void *data) {
     if (data != NULL) dr_global_free(data, sizeof(bc_syscall_arg_t));
+}
+
+static void free_mem_info(void* data) {
+    if (data != NULL) dr_global_free(data, MEM_RECORD_ALLOC_SIZE);
 }
 
 static bc_syscall_gateway_t translate_gateway(drsys_gateway_t gw) {
@@ -95,22 +107,23 @@ void event_syscall_common(void* drcontext, int sysnum, bool pre) {
             key.secondary = full_num.secondary;
         }
 
-        drvector_t args;
+        drvector_t args, mems;
         drvector_init(&args, MAX_SYSCALL_ARG_COUNT, false, free_arg_info);
+        drvector_init(&mems, MAX_SYSCALL_ARG_COUNT, false, free_mem_info);
 
-        struct syscall_cb_data_t data = { &args, pre };
+        struct syscall_cb_data_t data = { &args, &mems, pre };
 
         const char* name = NULL;
         if (drsys_syscall_name(syscall, &name) != DRMF_SUCCESS || name == NULL) name = "";
 
         drsys_iterate_args(drcontext, set_arg_cb, &data);
+        drsys_iterate_memargs(drcontext, set_memarg_cb, &data);
 
         bc_trace_event_header_t eh = { 0xFF, (pre ? EV_SYSCALL_BEGIN : EV_SYSCALL_END), args.entries };
 
-        write_syscall_event(drcontext, key, sysnum, name, &args, eh);
+        write_syscall_event(drcontext, key, sysnum, name, &args, &mems, eh);
         drvector_delete(&args); // also frees the entries through free_arg_info
-
-        drsys_iterate_memargs(drcontext, set_memarg_cb, NULL);
+        drvector_delete(&mems); // and through free_mem_info
 
     }
 

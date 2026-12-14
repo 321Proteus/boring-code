@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "tools/counter.h"
 
-#define BC_TRACE_FORMAT_VERSION 0x04
+#define BC_TRACE_FORMAT_VERSION 0x05
 
 /* Mimic of DrSyscall's drsys_param_mode_t so it's not exposed to boring */
 typedef enum {
@@ -68,6 +68,7 @@ typedef struct {
 typedef struct {
     uint16_t def_id;          // refers to an earlier bc_syscall_def_t
     uint8_t gateway;          // bc_syscall_gateway_t
+    uint8_t mem_count;        // bc_syscall_mem_t records after the args
 } bc_syscall_trace_t;
 
 typedef struct {
@@ -84,12 +85,30 @@ typedef struct {
     bc_syscall_arg_mode_t mode;
 } bc_syscall_arg_t;
 
+/* How the captured bytes of a memory argument should be read */
+typedef enum {
+    BC_MEM_RAW     = 0x0,     // doesnt matter
+    BC_MEM_STRING  = 0x1,     // normal characters, possibly null-terminated
+    BC_MEM_WSTRING = 0x2,     // wide characters, possibly null-terminated
+} bc_syscall_mem_type_t;
+
+/* Most bytes captured from one memory region (larger regions are truncated) */
+#define BC_SYSCALL_MEM_MAX 256
+
+/* Memory region read (EV_SYSCALL_BEGIN) or written (EV_SYSCALL_END) by the kernel.
+   Variable-length: followed by `captured` bytes of data. One argument can produce several
+   records (e.g. an iovec array and each of its buffers), all sharing its ordinal. */
+#pragma pack(push, 1)
 typedef struct {
+    uint64_t addr;
+    uint32_t size;            // full region size as reported by the tracer
+    uint16_t captured;        // bytes in data, at most BC_SYSCALL_MEM_MAX
     int8_t ordinal;
-    uint8_t pre;
-    uint16_t size;
+    uint8_t mode;             // bc_syscall_arg_mode_t
+    uint8_t type;             // bc_syscall_mem_type_t
     uint8_t data[];
 } bc_syscall_mem_t;
+#pragma pack(pop)
 
 typedef struct {
     uint64_t pc;
@@ -120,9 +139,6 @@ typedef enum {
 
     /* After system call */
     EV_SYSCALL_END,
-
-    /* Triggered if the syscall processed by EV_SYSCALL_END included memargs (pointer parameters) */
-    EV_SYSCALL_MEM,
 
     /* Exception or signal */
     EV_EXCEPTION,

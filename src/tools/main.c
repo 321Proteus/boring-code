@@ -157,15 +157,21 @@ static uint16_t get_syscall_def_id(syscall_key_t key, uint32_t sysnum, const cha
 }
 
 void write_syscall_event(void* drcontext, syscall_key_t key, uint32_t sysnum, const char* name,
-    drvector_t* args, bc_trace_event_header_t header) {
+    drvector_t* args, drvector_t* mems, bc_trace_event_header_t header) {
 
     flush_buf_part(drcontext);
 
     dr_mutex_lock(write_lock);
-    bc_syscall_trace_t sct = { get_syscall_def_id(key, sysnum, name), (uint8_t)key.gateway };
+    bc_syscall_trace_t sct = {
+        get_syscall_def_id(key, sysnum, name), (uint8_t)key.gateway, (uint8_t)mems->entries
+    };
     dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
     dr_write_file(out_file, &sct, sizeof(bc_syscall_trace_t));
     for (int i=0;i<args->entries;i++) dr_write_file(out_file, drvector_get_entry(args, i), sizeof(bc_syscall_arg_t));
+    for (int i=0;i<mems->entries;i++) {
+        const bc_syscall_mem_t* mem = (const bc_syscall_mem_t*)drvector_get_entry(mems, i);
+        dr_write_file(out_file, mem, sizeof(bc_syscall_mem_t) + mem->captured);
+    }
     dr_mutex_unlock(write_lock);
 
 }

@@ -76,7 +76,16 @@ void ConsoleViewModel::show_details(const BCSyscall& syscall) const {
         std::cout << '\t';
 
     }
-    
+
+    if (syscall.mems.empty()) return;
+
+    std::cout << "\nMemory: \n";
+
+    for (const BCSyscallMem& mem : syscall.mems) {
+        std::cout << "\t#" << static_cast<int>(mem.ordinal) << (mem.pre ? " in  " : " out ")
+            << "0x" << to_hex(mem.addr) << " [" << mem.size << "] " << preview_syscall_mem(mem) << '\n';
+    }
+
 }
 
 void ConsoleViewModel::show_trace(BCDatabase* db) const {

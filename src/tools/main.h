@@ -81,7 +81,7 @@ typedef struct {
 } syscall_key_t;
 
 void write_syscall_event(void* drcontext, syscall_key_t key, uint32_t sysnum, const char* name,
-    drvector_t* args, bc_trace_event_header_t header);
+    drvector_t* args, drvector_t* mems, bc_trace_event_header_t header);
 void write_event(void* drcontext, void* ptr, size_t size, bc_trace_event_header_t header);
 
 static inline void set_tls_vid_shifted(reg_id_t tls_raw_base, uint32_t tls_raw_offset, thread_counter_t vid) {

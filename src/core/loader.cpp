@@ -320,13 +320,15 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     int full_chunks = 0;
 
     std::vector<BCSyscallArg> pending_call_args;
+    std::vector<BCSyscallMem> pending_call_mems;
 
     auto report_progress = [&]() {
         sv.update_job_progress(compressed ? 1000 * (uint64_t)(ptr - buffer.data()) / buffer.size() : prog);
     };
 
-    auto read_syscall = [&](uint32_t& def_id, bc_syscall_gateway_t& gateway) {
+    auto read_syscall = [&](uint32_t& def_id, bc_syscall_gateway_t& gateway, uint8_t& mem_count) {
         size_t size;
+        mem_count = 0;
         if (hdr.version == 2) {
             const uint32_t* v2 = reinterpret_cast<const uint32_t*>(ptr); // sysnum, gateway
             def_id = v2[0];
@@ -337,11 +339,39 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             const bc_syscall_trace_t* sct = reinterpret_cast<const bc_syscall_trace_t*>(ptr);
             def_id = sct->def_id;
             gateway = static_cast<bc_syscall_gateway_t>(sct->gateway);
+            if (hdr.version >= 5) mem_count = sct->mem_count; // padding before that
             size = sizeof(bc_syscall_trace_t);
         }
-        
+
         ptr += size;
         prog += size / record_size;
+    };
+
+    // Reads the variable-length memory records that follow a syscall's args
+    auto read_syscall_mems = [&](uint8_t count, bool pre) {
+        while (count--) {
+            const bc_syscall_mem_t* m = reinterpret_cast<const bc_syscall_mem_t*>(ptr);
+            if (sizeof(bc_syscall_mem_t) > (size_t)(end - ptr)
+                || sizeof(bc_syscall_mem_t) + m->captured > (size_t)(end - ptr)) {
+                sv.show_error("The trace has a truncated syscall memory record, loading stopped there");
+                ptr = end;
+                return;
+            }
+
+            BCSyscallMem mem;
+            mem.addr    = m->addr;
+            mem.size    = m->size;
+            mem.data.assign(m->data, m->data + m->captured);
+            mem.ordinal = m->ordinal;
+            mem.pre     = pre;
+            mem.mode    = static_cast<bc_syscall_arg_mode_t>(m->mode);
+            mem.type    = static_cast<bc_syscall_mem_type_t>(m->type);
+            pending_call_mems.push_back(std::move(mem));
+
+            size_t size = sizeof(bc_syscall_mem_t) + m->captured;
+            ptr += size;
+            prog += size / record_size;
+        }
     };
 
     // bool enrique = false;
@@ -404,8 +434,8 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             }
 
             case EV_SYSCALL_BEGIN: {
-                uint32_t def_id; bc_syscall_gateway_t gateway;
-                read_syscall(def_id, gateway);
+                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count;
+                read_syscall(def_id, gateway, mem_count);
 
                 for (int i=0;i<eh.count;i++) {
                     const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
@@ -422,13 +452,15 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     pending_call_args.push_back(sa);
                 }
 
+                read_syscall_mems(mem_count, true);
+
                 report_progress();
                 break;
             }
             
             case EV_SYSCALL_END: {
-                uint32_t def_id; bc_syscall_gateway_t gateway;
-                read_syscall(def_id, gateway);
+                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count;
+                read_syscall(def_id, gateway, mem_count);
 
                 std::vector<BCSyscallArg>& pca = pending_call_args;
 
@@ -448,7 +480,10 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     
                 }
 
-                BCInsertionResult r = db.store.insert_syscall_instance(def_id, gateway, pca);
+                read_syscall_mems(mem_count, false);
+
+                BCInsertionResult r = db.store.insert_syscall_instance(def_id, gateway, pca, std::move(pending_call_mems));
+                pending_call_mems.clear(); // valid but unspecified after the move
                 // printf("After syscall insert: modules_.size()=%zu first_module_start=0x%lx\n",
                     // db.store.modules().size(),
                     // db.store.modules().empty() ? 0 : db.store.modules()[0]->start);
