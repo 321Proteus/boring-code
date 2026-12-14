@@ -4,38 +4,51 @@
 
 using IntWidth = uint8_t;
 
-class NumberLabel : public QLabel {
-    Q_OBJECT
-
+/* Shows one text normally and another one while hovered */
+class HoverLabel : public QLabel {
 public:
-    explicit NumberLabel(quint64 value, int number, IntWidth width = 0, QWidget *parent = nullptr)
-        : QLabel(parent), m_value(value), width(width) {
-            setText(decimalText());
+    HoverLabel(const QString& normal, const QString& hovered, QWidget* parent = nullptr)
+        : QLabel(parent), normal(normal), hovered(hovered) {
+            setTextFormat(Qt::PlainText); // the text can come from the traced process
+            setText(normal);
         }
 
 protected:
     void enterEvent(QEnterEvent* event) override {
-        setText(hexText());
+        // Never shrink under the cursor, or the label would flicker between the two texts
+        setMinimumWidth(width());
+        setText(hovered);
         QLabel::enterEvent(event);
     }
     void leaveEvent(QEvent* event) override {
-        setText(decimalText());
+        setMinimumWidth(0);
+        setText(normal);
         QLabel::leaveEvent(event);
     }
 
 private:
-    quint64 m_value;
-    IntWidth width;
+    QString normal;
+    QString hovered;
 
+};
+
+/* A number shown in decimal with hex on hover, or the other way around if hex_first */
+class NumberLabel : public HoverLabel {
+    Q_OBJECT
+
+public:
+    explicit NumberLabel(quint64 value, int number, IntWidth width = 0, QWidget *parent = nullptr,
+        bool hex_first = false)
+        : HoverLabel(
+            hex_first ? hexText(value, width) : QString::number(value),
+            hex_first ? QString::number(value) : hexText(value, width),
+            parent) {}
+
+private:
     // 0 width means no padding
-    int hexDigits() const { return width ? width / 4 : 0; }
-
-    QString decimalText() const { return QString::number(m_value); }
-
-    QString hexText() const {
-        QString hex = QString::number(quint64(m_value), 16).toUpper();
-        if (int digits = hexDigits(); digits > 0)
-            hex = hex.rightJustified(digits, '0');
+    static QString hexText(quint64 value, IntWidth width) {
+        QString hex = QString::number(value, 16).toUpper();
+        if (width) hex = hex.rightJustified(width / 4, '0');
         return "0x" + hex;
     }
 
