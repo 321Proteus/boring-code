@@ -80,6 +80,7 @@ typedef struct {
 
 typedef struct {
     uint64_t value;
+    thread_counter_t thread_id;
     int8_t ordinal;
     uint8_t size;
     bc_syscall_arg_mode_t mode;
@@ -140,11 +141,13 @@ typedef enum {
     /* After system call */
     EV_SYSCALL_END,
 
+    /* 4 was EV_SYSCALL_MEM (v4) */
+
     /* Exception or signal */
-    EV_EXCEPTION,
+    EV_EXCEPTION = 5,
 
     /* Name of a syscall, see bc_syscall_def_t */
-    EV_SYSCALL_DEF
+    EV_SYSCALL_DEF = 6
 
 } bc_trace_event_type_t;
 
