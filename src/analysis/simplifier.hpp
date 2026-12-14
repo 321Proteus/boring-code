@@ -1,6 +1,7 @@
 #pragma once
 
 #include "data/provider.hpp"
+#include "data/rules.hpp"
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -24,3 +25,7 @@ bool analysis_available();
 // path holds basic blocks in the order they were executed, as returned by BCCodeProvider::get_bb.
 // Nothing about the runtime state is assumed, except that different pointers don't overlap
 BCSimplified simplify_path(const std::vector<std::vector<BCInstruction>>& path, bool x64);
+
+// Every address the path reads or writes, each listed once. Addresses are written in terms of the
+// state before the first instruction, after simplification. Empty if analysis is not available
+std::vector<BCAccess> find_accesses(const std::vector<std::vector<BCInstruction>>& path, bool x64);

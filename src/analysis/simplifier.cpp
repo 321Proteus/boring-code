@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 
 namespace {
@@ -20,12 +21,15 @@ constexpr uint64_t STACK_WINDOW = 0x100000;
 using Node = triton::ast::SharedAbstractNode;
 
 constexpr std::size_t MAX_LLVM_NODES = 2000;
+// Summands looked at before the rest of an address is treated as unknown
+constexpr int MAX_ADDRESS_NODES = 256;
 
 class Simplifier {
 public:
 
-    explicit Simplifier(bool x64)
-        : x64(x64), ptr(x64 ? 8 : 4),
+    // Without text, only the accesses are worked out, which is much faster
+    explicit Simplifier(bool x64, bool text = true)
+        : x64(x64), text(text), ptr(x64 ? 8 : 4),
           ctx(x64 ? triton::arch::ARCH_X86_64 : triton::arch::ARCH_X86) {
 
         ctx.setMode(triton::modes::ALIGNED_MEMORY, true);
@@ -46,10 +50,13 @@ public:
             const auto& reg = ctx.getRegister(name);
             ctx.setConcreteRegisterValue(reg, placeholder);
             placeholder += 0x10000000;
-            ctx.symbolizeRegister(reg, alias(name));
+            BCAddressTerm term;
+            term.kind = BCAddressTerm::Register;
+            term.reg = name;
+            ctx.symbolizeRegister(reg, alias(name, term));
         }
         for (const char* flag : { "cf", "pf", "af", "zf", "sf", "of", "df" })
-            ctx.symbolizeRegister(ctx.getRegister(flag), alias(std::string(flag) + "_in"));
+            ctx.symbolizeRegister(ctx.getRegister(flag), alias(std::string(flag) + "_in", {}));
 
         // Thread blocks: fs on x86 and gs on x64. Their offsets are read as "fs:[...]"
         ctx.setConcreteRegisterValue(ctx.getRegister("fs"), 0xE0000000);
@@ -59,6 +66,11 @@ public:
     }
 
     ~Simplifier() { cs_close(&cs); }
+
+    std::vector<BCAccess> accesses(const std::vector<std::vector<BCInstruction>>& path) {
+        run(path);
+        return std::move(found);
+    }
 
     BCSimplified run(const std::vector<std::vector<BCInstruction>>& path) {
 
@@ -84,6 +96,11 @@ public:
                 note("Not modelled, results may be wrong: " + in.mnemonic);
             result.instructions++;
 
+            if (!text) {
+                for (const auto& access : ti.getLoadAccess()) record(access.first.getAddress(), false);
+                for (const auto& access : ti.getStoreAccess()) record(access.first.getAddress(), true);
+            }
+
             for (const auto& access : ti.getStoreAccess()) {
                 const uint64_t at = access.first.getAddress();
                 uint32_t& widest = stores[at];
@@ -91,11 +108,11 @@ public:
                 for (uint32_t i = 0; i < access.first.getSize(); i++) known.insert(at + i);
             }
 
-            inspect(*insn, ti, n + 1 < flat.size() ? flat[n + 1] : nullptr);
+            if (text) inspect(*insn, ti, n + 1 < flat.size() ? flat[n + 1] : nullptr);
         }
 
         cs_free(insn, 1);
-        collect_effects(flat.empty() ? nullptr : flat.back());
+        if (text) collect_effects(flat.empty() ? nullptr : flat.back());
         return result;
     }
 
@@ -136,8 +153,75 @@ private:
     }
 
     // Returns what the Triton variable has to be called
-    std::string alias(const std::string& readable) {
-        return ExpressionPrinter::alias(printer.add_symbol(readable));
+    // term is what the symbol stands for when it is part of an address
+    std::string alias(const std::string& readable, const BCAddressTerm& term) {
+        const std::string name = ExpressionPrinter::alias(printer.add_symbol(readable));
+        terms[name] = term;
+        return name;
+    }
+
+    // Adds scale times node to an address
+    void sum(Node node, uint64_t scale, BCAddress& out, int& budget) {
+        using namespace triton::ast;
+        while (node->getType() == REFERENCE_NODE)
+            node = static_cast<ReferenceNode*>(node.get())->getSymbolicExpression()->getAst();
+
+        if (!node->isSymbolized()) {
+            out.offset += scale * static_cast<uint64_t>(node->evaluate());
+            return;
+        }
+
+        BCAddressTerm term;
+        if (--budget >= 0) {
+            const auto type = node->getType();
+            const auto& children = node->getChildren();
+            if (type == BVADD_NODE || type == BVSUB_NODE) {
+                sum(children[0], scale, out, budget);
+                sum(children[1], type == BVSUB_NODE ? 0 - scale : scale, out, budget);
+                return;
+            }
+            if (type == VARIABLE_NODE)
+                term = terms.at(static_cast<VariableNode*>(node.get())->getSymbolicVariable()->getAlias());
+        }
+
+        for (BCAddressTerm& other : out.terms) {
+            if (term.kind != BCAddressTerm::Other && other.kind == term.kind && other.reg == term.reg
+                    && other.load == term.load) {
+                other.scale += scale;
+                return;
+            }
+        }
+        term.scale = scale;
+        out.terms.push_back(term);
+    }
+
+    BCAddress linear(const Node& expression) {
+        auto split = [&](const Node& node) {
+            BCAddress address;
+            address.bits = ptr * 8;
+            int budget = MAX_ADDRESS_NODES;
+            sum(node, 1, address, budget);
+
+            const uint64_t mask = x64 ? ~0ull : 0xffffffffull;
+            address.offset &= mask;
+            for (std::size_t i = address.terms.size(); i-- > 0;) {
+                address.terms[i].scale &= mask;
+                if (!address.terms[i].scale) address.terms.erase(address.terms.begin() + i);
+            }
+            return address;
+        };
+
+        BCAddress address = split(expression);
+        // Obfuscated arithmetic may hide a simple address
+        for (const BCAddressTerm& term : address.terms)
+            if (term.kind == BCAddressTerm::Other) return split(simplify(expression));
+        return address;
+    }
+
+    void record(uint64_t concrete, bool write) {
+        const auto address = locations.find(concrete);
+        if (address == locations.end() || !recorded.insert({ address->second.get(), write }).second) return;
+        found.push_back({ *address->second, write });
     }
 
     void note(const std::string& text) {
@@ -145,7 +229,7 @@ private:
             result.notes.push_back(text);
     }
 
-    ExpressionPrinter::Text print(Node node) {
+    Node simplify(Node node) {
 
         if (node->isSymbolized() && triton::ast::childrenExtraction(node, true, false).size() <= MAX_LLVM_NODES) {
             try {
@@ -157,8 +241,10 @@ private:
             }
         }
 
-        return printer.print(node);
+        return node;
     }
+
+    ExpressionPrinter::Text print(Node node) { return printer.print(simplify(node)); }
 
     void add_effect(const std::string& target, const ExpressionPrinter::Text& value) {
         result.effects.push_back({ target, value.text, printer.definitions_for(value.uses) });
@@ -168,9 +254,16 @@ private:
     void touch(uint64_t address, uint32_t size, const Node& expression, bool read, const char* segment) {
 
         if (!address_names.count(address)) {
-            const ExpressionPrinter::Text location = print(expression);
+            ExpressionPrinter::Text location;
+            if (text) location = print(expression);
             address_names[address] = std::string(segment) + "[" + location.text + "]";
             address_uses[address] = location.uses;
+
+            if (!text) {
+                BCAddress form = linear(expression);
+                form.segment = std::string(segment).substr(0, *segment ? 2 : 0);
+                locations[address] = std::make_shared<const BCAddress>(std::move(form));
+            }
         }
         if (!read) return;
 
@@ -183,7 +276,15 @@ private:
             const triton::arch::MemoryAccess mem(at, bytes);
             const uint64_t mask = bytes >= 8 ? ~0ull : (1ull << (8 * bytes)) - 1;
             ctx.setConcreteMemoryValue(mem, next_unknown & mask);
-            ctx.symbolizeMemory(mem, alias(readable));
+
+            BCAddressTerm term;
+            const auto from = locations.find(address);
+            if (at == address && from != locations.end()) {
+                term.kind = BCAddressTerm::Load;
+                term.load 
+                = from->second;
+            }
+            ctx.symbolizeMemory(mem, alias(readable, term));
             for (uint32_t i = 0; i < bytes; i++) known.insert(at + i);
         };
 
@@ -334,6 +435,7 @@ private:
     }
 
     const bool x64;
+    const bool text;
     const uint32_t ptr;             // pointer size in bytes
     triton::Context ctx;
     csh cs = 0;
@@ -348,6 +450,11 @@ private:
     uint64_t next_unknown = 0xA0000000;
     uint64_t start_sp = 0;
     BCSimplified result;
+
+    std::map<std::string, BCAddressTerm> terms;
+    std::map<uint64_t, std::shared_ptr<const BCAddress>> locations;
+    std::set<std::pair<const BCAddress*, bool>> recorded;
+    std::vector<BCAccess> found;
 };
 
 }
@@ -361,5 +468,13 @@ BCSimplified simplify_path(const std::vector<std::vector<BCInstruction>>& path, 
         BCSimplified failed;
         failed.error = e.what();
         return failed;
+    }
+}
+
+std::vector<BCAccess> find_accesses(const std::vector<std::vector<BCInstruction>>& path, bool x64) {
+    try {
+        return Simplifier(x64, false).accesses(path);
+    } catch (const std::exception&) {
+        return {};
     }
 }
