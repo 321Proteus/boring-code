@@ -14,11 +14,13 @@
 #include "core/loader.hpp"
 #include "core/object.hpp"
 #include "data/session.hpp"
+#include "data/lookup.hpp"
 #include "core/overload.hpp"
 
 struct CommandArgs {
     std::string main_arg;
     std::vector<std::pair<std::string, std::string>> additional_args;
+    std::string raw;    // everything after the command name
 };
 
 class Command {
@@ -101,6 +103,49 @@ public:
 
 };
 
+class AddressCommand : public Command {
+public:
+
+    int exec(const CommandArgs& args, Session& sess) override {
+
+        if (!sess.has("db_loaded")) {
+            std::cerr << "No database loaded!" << std::endl;
+            return 0x3;
+        }
+
+        const std::vector<BCAddr> addresses = parse_addresses(args.raw);
+        if (addresses.empty()) {
+            std::cerr << "No address has been provided!" << std::endl;
+            return 0x1;
+        }
+
+        const BCAddressIndex index(*sess.database, sess.provider_registry.get());
+
+        for (const BCAddr address : addresses) {
+            const std::vector<BCAddressMatch> matches = index.find(address);
+            if (matches.empty()) std::cout << to_hex(address) << "\tnot found\n";
+
+            for (const BCAddressMatch& m : matches) {
+                std::cout << to_hex(address) << "\tbasic block " << m.bb->name;
+                if (m.offset) std::cout << " +0x" << to_hex(m.offset);
+                if (m.mid_instruction) std::cout << " (mid-instruction)";
+                for (const BCBlock* b : m.blocks) std::cout << '\t' << b->name;
+                for (const BCLoop* l : m.loops) std::cout << '\t' << l->name;
+                std::cout << '\n';
+            }
+        }
+
+        return 0x0;
+    }
+
+    std::any output() const override {
+        return NULL;
+    }
+
+    const std::string helpText = "Find the basic block, block and loops that addresses belong to";
+
+};
+
 class ClearCommand : public Command {
 public:
 
@@ -178,6 +223,7 @@ const std::map<std::string, std::string> short_names = {
     { "lb", "loadbinary" },
     { "c", "clear" },
     { "b", "block" },
+    { "a", "address" },
     { "s", "save" },
     { "tr", "trace" }
     // { "h", "help" }
@@ -187,6 +233,7 @@ const std::map<std::string, std::shared_ptr<Command>> commands = {
     { "loadtrace", std::make_shared<LoadTraceCommand>() },
     { "clear", std::make_shared<ClearCommand>() },
     { "block", std::make_shared<BlockDetailsCommand>() },
+    { "address", std::make_shared<AddressCommand>() },
     { "trace", std::make_shared<TraceCommand>() }
     // { "help", std::make_shared<HelpCommand>() }
 };

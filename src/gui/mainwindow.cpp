@@ -26,6 +26,7 @@
 #include <QTreeWidget>
 #include <QListWidget>
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 #include "panel.hpp"
@@ -75,6 +76,16 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     featured_panel = new FeaturedPanel(ui->tab_2);
     ui->gridLayout_2->addWidget(featured_panel);
     connect(featured_panel, &FeaturedPanel::entryActivated, this, &MainWindow::jumpToObject);
+
+    address_panel = new AddressPanel(this);
+    const int address_tab = ui->tabWidget->addTab(address_panel, "Address Lookup");
+    connect(address_panel, &AddressPanel::entryActivated, this, &MainWindow::jumpToObject);
+
+    QShortcut* goto_address = new QShortcut(QKeySequence("Ctrl+G"), this);
+    connect(goto_address, &QShortcut::activated, this, [this, address_tab]() {
+        ui->tabWidget->setCurrentIndex(address_tab);
+        address_panel->focusInput();
+    });
 
     if (session.has("path")) {
         loadTraceAsync(QString::fromStdString(session.get<std::string>("path")));
@@ -215,6 +226,7 @@ void MainWindow::loadTraceAsync(QString path) {
 
             session.trace_view->show_trace(session.database.get());
             featured_panel->setEntries(*session.database, session.featured);
+            address_panel->setDatabase(*session.database, session.provider_registry.get());
             connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,
                     this, &MainWindow::onSelectionChanged);
 
@@ -240,8 +252,25 @@ void MainWindow::jumpToObject(quint64 rawId) {
     const BCObjectId target(rawId);
     const auto& steps = db->trace.steps;
 
+    // The target may only occur inside a loop, in which case the loop's row is the place to go
+    std::function<bool(const BCObject*)> contains = [&](const BCObject* object) {
+        if (object->id == target) return true;
+        if (auto* loop = dynamic_cast<const BCLoop*>(object))
+            return std::any_of(loop->body.begin(), loop->body.end(), contains);
+        if (auto* block = dynamic_cast<const BCBlock*>(object))
+            return std::any_of(block->members.begin(), block->members.end(), contains);
+        return false;
+    };
+
+    int found = -1;
     for (size_t row = 0; row < steps.size(); row++) {
-        if (get_id(steps[row]) != target) continue;
+        const BCObjectId id = get_id(steps[row]);
+        if (id == target) { found = (int)row; break; }
+        if (found < 0 && id.type() == BCObjectType::Loop && contains(db->store.get(id))) found = (int)row;
+    }
+
+    if (found >= 0) {
+        const size_t row = found;
 
         ui->tabWidget->setCurrentIndex(0);
         QModelIndex idx = ui->TraceView->model()->index((int)row, 0);

@@ -23,6 +23,7 @@ set(APP_QT_SOURCES
     panel.hpp
     view_actions.hpp
     featured_panel.hpp
+    address_panel.hpp
     trace_model.hpp
     view.cpp
     view.hpp

@@ -38,7 +38,7 @@ int main(int argc, char* argv[]) {
         //         None of the commands implement any so far, but their support might be needed in the future
         //     */
 
-        CommandArgs args = { (split.empty() ? "" : split.front()), {} };
+        CommandArgs args = { (split.empty() ? "" : split.front()), {}, raw_args };
 
         if (commands.find(cmd) != commands.end()) {
             commands.at(cmd)->exec(args, sess);

@@ -2,6 +2,7 @@
 #define MAINWINDOW_H
 
 #include "gui/featured_panel.hpp"
+#include "gui/address_panel.hpp"
 #include "view.hpp"
 #include "worker.hpp"
 #include "data/session.hpp"
@@ -37,6 +38,7 @@ protected:
 
 private:
     FeaturedPanel* featured_panel;
+    AddressPanel* address_panel;
     Ui::MainWindow *ui;
     Session& session;
     QThread* worker_thread = nullptr;

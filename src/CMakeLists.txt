@@ -31,6 +31,8 @@ set(CORE_SOURCES
     data/provider.cpp
     data/featured.hpp
     data/featured.cpp
+    data/lookup.hpp
+    data/lookup.cpp
 )
 
 set(APP_COMMON_SOURCES

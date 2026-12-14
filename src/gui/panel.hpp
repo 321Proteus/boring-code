@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <QElapsedTimer>
 #include <QPushButton>
+#include <QCheckBox>
+#include <QRegularExpression>
 #include <qevent.h>
 #include <QHeaderView>
 #include <QListView>
@@ -41,11 +43,16 @@ public:
         matchLabel = new QLabel(this);
         matchLabel->setText("0");
 
+        wholeBox = new QCheckBox("Whole word", this);
+        wholeBox->setToolTip("BLK_11 does not match BLK_117");
+
         prevButton = new QPushButton("Prev", this);
         nextButton = new QPushButton("Next", this);
 
         QHBoxLayout* layout = new QHBoxLayout(this);
+        layout->setContentsMargins(6, 0, 6, 0);
         layout->addWidget(searchEdit);
+        layout->addWidget(wholeBox);
         layout->addWidget(matchLabel);
         layout->addWidget(prevButton);
         layout->addWidget(nextButton);
@@ -59,6 +66,7 @@ public:
     QPushButton* nextButton;
     QLineEdit* searchEdit;
     QLabel* matchLabel;
+    QCheckBox* wholeBox;
 
 };
 
@@ -161,6 +169,8 @@ public:
         connect(searchShortcut, &QShortcut::activated, this, &PanelWidget::toggleSearchBar);
         
         connect(m_searchBar->searchEdit, &QLineEdit::textChanged, this, &PanelWidget::search);
+        // Old results can't be refined across modes, so start from scratch
+        connect(m_searchBar->wholeBox, &QCheckBox::toggled, this, &PanelWidget::refreshSearch);
 
         this->scrollbar = new MatchScrollBar;
         view->setVerticalScrollBar(this->scrollbar);
@@ -175,6 +185,11 @@ public:
         connect(m_searchBar->nextButton, &QPushButton::clicked, this, &PanelWidget::searchNext);
 
     };
+
+    // A QTableWidget resets its model while being destroyed, when the scrollbar is already gone
+    ~PanelWidget() override {
+        if (searchModel) searchModel->disconnect(this);
+    }
 
     void paintEvent(QPaintEvent* event) override {
         QStyleOption opt;
@@ -217,8 +232,11 @@ private slots:
 
         const QString newQuery = m_searchBar->searchEdit->text();
 
-        // A longer query can only match a subset of the last completed search
-        refining = !lastQuery.isEmpty() && newQuery.startsWith(lastQuery);
+        const bool whole = m_searchBar->wholeBox->isChecked();
+
+        // A longer query can only match a subset of the last completed search. Not true for whole
+        // words: BLK_11 is not among the matches of BLK_1
+        refining = !whole && !lastQuery.isEmpty() && newQuery.startsWith(lastQuery);
         candidates = refining ? lastMatches : QModelIndexList();
 
         resetResults();
@@ -230,6 +248,10 @@ private slots:
         }
 
         query = newQuery;
+        wholeRegex = whole
+            ? QRegularExpression("(?<!\\w)" + QRegularExpression::escape(query) + "(?!\\w)",
+                QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption)
+            : QRegularExpression();
         found.clear();
         nextCandidate = 0;
         m_searchBar->matchLabel->setText("Searching...");
@@ -267,6 +289,13 @@ private:
     QModelIndexList found;
     qint64 nextCandidate = 0;
     bool refining = false;
+    QRegularExpression wholeRegex;  // empty pattern = plain substring search
+
+    bool matches(const QString& text) const {
+        return wholeRegex.pattern().isEmpty()
+            ? text.contains(query, Qt::CaseInsensitive)
+            : text.contains(wholeRegex);
+    }
 
     void searchStep() {
 
@@ -289,7 +318,7 @@ private:
                 : model->index(int(nextCandidate % rows), int(nextCandidate / rows));
             nextCandidate++;
 
-            if (!rowHidden(view, index) && index.data(Qt::DisplayRole).toString().contains(query, Qt::CaseInsensitive))
+            if (!rowHidden(view, index) && matches(index.data(Qt::DisplayRole).toString()))
                 found.append(index);
 
             if (nextCandidate % 256 == 0 && slice.elapsed() >= SLICE_MS) return;
