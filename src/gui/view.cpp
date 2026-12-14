@@ -9,6 +9,51 @@
 #include <qheaderview.h>
 #include <qobject.h>
 
+static void set_row_widgets(QTreeWidget& tree, QTreeWidgetItem* item, std::initializer_list<QWidget*> widgets) {
+    QWidget* row_widget = new QWidget;
+    QHBoxLayout* row = new QHBoxLayout(row_widget);
+
+    row->setContentsMargins(0, 0, 0, 0);
+    for (QWidget* widget : widgets) row->addWidget(widget);
+    row->addStretch();
+
+    tree.setItemWidget(item, 1, row_widget);
+}
+
+static NumberLabel* hex_label(uint64_t value) {
+    return new NumberLabel(value, 0, 0, nullptr, true);
+}
+
+static QLabel* mem_preview_label(const BCSyscallMem& mem) {
+
+    QString preview = QString::fromStdString(preview_syscall_mem(mem));
+
+    if (mem.type != BC_MEM_RAW) {
+        QLabel* label = new QLabel;
+        label->setTextFormat(Qt::PlainText);
+        label->setText(preview);
+        return label;
+    }
+
+    size_t size = mem.data.size();
+    QString decimal;
+
+    if (size == mem.size && (size == 1 || size == 2 || size == 4 || size == 8)) {
+        uint64_t value = 0;
+        for (size_t i = size; i-- > 0;) value = (value << 8) | mem.data[i];
+        decimal = QString::number(value);
+    } else {
+        QStringList bytes;
+        size_t shown = std::min<size_t>(size, 16);
+        for (size_t i = 0; i < shown; i++) bytes << QString::number(mem.data[i]);
+        decimal = bytes.join(' ');
+        if (shown < mem.size) decimal += " ...";
+    }
+
+    return new HoverLabel(preview, decimal);
+
+}
+
 void show_object_info(QTreeWidget& widget, const BCObject& object) {
 
     QTreeWidgetItem* name_widget = new QTreeWidgetItem(&widget);
@@ -161,16 +206,18 @@ void QtViewModel::show_details(const BCException& exception) const {
 
     const bc_exception_trace_t& e = exception.info;
 
-    auto add = [](auto* parent, const QString& name, uint64_t value) {
+    auto add = [this](auto* parent, const QString& name, uint64_t value) {
         QTreeWidgetItem* item = new QTreeWidgetItem(parent);
         item->setText(0, name);
-        item->setText(1, QString::fromStdString("0x" + to_hex(value)));
-        return item;
+        set_row_widgets(*ui.details_view, item, { hex_label(value) });
     };
 
     add(ui.details_view, "Code", e.code);
     add(ui.details_view, "Address", e.pc);
-    add(ui.details_view, "Thread", e.thread_id)->setText(1, QString::number(e.thread_id));
+
+    QTreeWidgetItem* thread_widget = new QTreeWidgetItem(ui.details_view);
+    thread_widget->setText(0, "Thread");
+    thread_widget->setText(1, QString::number(e.thread_id));
 
     QTreeWidgetItem* regs = new QTreeWidgetItem(ui.details_view);
     regs->setText(0, "Registers");
@@ -245,9 +292,8 @@ void QtViewModel::show_details(const BCSyscall& syscall) const {
             .arg(static_cast<int>(mem.ordinal))
             .arg(mem.pre ? "in" : "out"));
 
-        el->setText(1, QString::fromStdString(
-            "0x" + to_hex(mem.addr) + " [" + std::to_string(mem.size) + "] " + preview_syscall_mem(mem)
-        ));
+        set_row_widgets(*ui.details_view, el,
+            { hex_label(mem.addr), new QLabel(QString("[%1]").arg(mem.size)), mem_preview_label(mem) });
     }
 
     mems_widget->setExpanded(true);

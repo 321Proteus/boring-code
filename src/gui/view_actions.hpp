@@ -3,6 +3,7 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QClipboard>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QShortcut>
@@ -39,7 +40,15 @@ inline QString selectionText(QAbstractItemView* view) {
     for (const QModelIndex& i : view->selectionModel()->selectedIndexes()) {
         QRect r = view->visualRect(i);
         if (r.isNull()) continue;
-        cells.append({ r.y(), i.column(), i.data(Qt::DisplayRole).toString() });
+        QString text = i.data(Qt::DisplayRole).toString();
+
+        if (QWidget* widget = text.isEmpty() ? view->indexWidget(i) : nullptr) {
+            QStringList parts;
+            for (const QLabel* label : widget->findChildren<QLabel*>()) parts << label->text();
+            text = parts.join(' ');
+        }
+        
+        cells.append({ r.y(), i.column(), text });
     }
 
     std::sort(cells.begin(), cells.end(), [](const Cell& a, const Cell& b) {

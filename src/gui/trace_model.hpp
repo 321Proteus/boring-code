@@ -5,6 +5,7 @@
 #include "core/object.hpp"
 #include "core/view.hpp"
 #include <QAbstractItemModel>
+#include <QBrush>
 #include <QVariant>
 #include <cstdint>
 
@@ -65,6 +66,10 @@ public:
                 // else return QString::fromStdString(db->store.get_module_for_obj(*obj)->name);
                 else return QString("%1/%2/%3").arg(id.index()).arg((uint8_t)id.type()).arg(mod == nullptr ? "NULL" : mod->name);
             }
+        }
+        if (id.type() == BCObjectType::Exception) {
+            if (role == Qt::BackgroundRole) return QBrush(QColor(185, 40, 40));
+            if (role == Qt::ForegroundRole) return QBrush(Qt::white);
         }
         if (role == Qt::UserRole) {
             return QVariant((quint64)id.raw);
