@@ -58,7 +58,9 @@ private:
         bool x64 = false;
     };
     QCheckBox* simplify_box = nullptr;
+    QCheckBox* flags_box = nullptr;
     CodeSelection selection;
+    std::shared_ptr<BCSimplified> simplified;     // what the code view shows, if anything
     QThread* simplify_thread = nullptr;
     bool selection_changed = false;
 };

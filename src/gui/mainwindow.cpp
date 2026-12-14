@@ -14,6 +14,7 @@
 #include "data/session.hpp"
 #include "core/view.hpp"
 #include <QDragEnterEvent>
+#include <QHBoxLayout>
 #include <QMimeData>
 #include <QDropEvent>
 #include <QThread>
@@ -27,6 +28,7 @@
 #include <QListWidget>
 #include <algorithm>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 #include "panel.hpp"
@@ -76,8 +78,20 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     simplify_box->setToolTip(analysis_available()
         ? "Show what the selected steps do instead of their instructions"
         : "BoringCode was built without Triton");
-    ui->leftLayout->insertWidget(0, simplify_box);
+    flags_box = new QCheckBox("Show flags", this);
+    flags_box->setEnabled(false);
+
+    QHBoxLayout* toggles = new QHBoxLayout;
+    toggles->addWidget(simplify_box);
+    toggles->addWidget(flags_box);
+    toggles->addStretch();
+    ui->leftLayout->insertLayout(0, toggles);
+    
+    connect(simplify_box, &QCheckBox::toggled, flags_box, &QWidget::setEnabled);
     connect(simplify_box, &QCheckBox::toggled, this, &MainWindow::updateCodeView);
+    connect(flags_box, &QCheckBox::toggled, this, [this]() {
+        if (simplified) showSimplified(*simplified, selection.notes);
+    });
     connect(ui->CodeView, &QListWidget::itemDoubleClicked, this, &MainWindow::toggleDetails);
 
     ui->TraceView->horizontalHeader()->setVisible(true);
@@ -178,6 +192,7 @@ void MainWindow::updateCodeView() {
 
     ui->CodeView->clear();
     selection = {};
+    simplified.reset();
     if (rows.isEmpty() || !prov_reg) return;
 
     for (const QModelIndex& index : rows) {
@@ -233,6 +248,7 @@ void MainWindow::startSimplifying() {
         if (selection_changed) {
             if (!selection.path.empty()) startSimplifying();
         } else if (!selection.path.empty()) {
+            simplified = result;
             showSimplified(*result, notes);
         }
     });
@@ -247,6 +263,11 @@ constexpr int DETAILS_ROLE = Qt::UserRole;          // QStringList, empty on ord
 constexpr int SHOWN_ROLE = Qt::UserRole + 1;        // how many lines are currently underneath
 constexpr int SHORT_LINE = 120;
 constexpr int DETAIL_LINE = 100;
+
+bool isFlag(const std::string& target) {
+    static const std::set<std::string> flags = { "cf", "pf", "af", "zf", "sf", "of", "df" };
+    return flags.count(target) != 0;
+}
 
 QStringList wrapLine(const QString& text) {
     QStringList lines;
@@ -286,12 +307,18 @@ void MainWindow::showSimplified(const BCSimplified& result, const QStringList& n
         return;
     }
 
-    comment(QString("; %1 instructions, %2 effects. Right-hand sides are values from before the selection")
-        .arg(result.instructions).arg(result.effects.size()));
+    const bool show_flags = flags_box->isChecked();
+    const qsizetype hidden = show_flags ? 0 : std::count_if(result.effects.begin(), result.effects.end(),
+        [](const BCEffect& effect) { return isFlag(effect.target); });
+
+    comment(QString("; %1 instructions, %2 effects%3. Right-hand sides are values from before the selection")
+        .arg(result.instructions).arg(result.effects.size())
+        .arg(hidden ? QString(" (%1 flags hidden)").arg(hidden) : QString()));
     for (const QString& note : notes) comment("; " + note);
     for (const std::string& note : result.notes) comment("; " + QString::fromStdString(note));
 
     for (const BCEffect& effect : result.effects) {
+        if (!show_flags && isFlag(effect.target)) continue;
         const QString target = QString::fromStdString(effect.target);
         const QString line = target + (effect.target == "jumps to" ? " " : " = ") + QString::fromStdString(effect.value);
 
