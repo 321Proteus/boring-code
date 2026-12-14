@@ -280,7 +280,7 @@ void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
     }
 }
 
-void BCDatabase::apply_trace(const BCTrace& trace) {
+void BCDatabase::apply_trace(BCTrace trace) {
     this->trace = std::move(trace);
 }
 

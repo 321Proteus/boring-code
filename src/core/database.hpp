@@ -120,7 +120,7 @@ public:
     uint32_t crc_hash;
 
     void apply_prevs_nexts(BCStatusViewModel& sv);
-    void apply_trace(const BCTrace& trace);
+    void apply_trace(BCTrace trace);
 
     const float HOT_COLD_THRESHOLD = 0.2;
 

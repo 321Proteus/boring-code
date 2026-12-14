@@ -42,6 +42,7 @@ BCFileType detect_type(const std::string& path) {
 }
 std::vector<BCObjectId> flatten(const BCTrace& t, bool blocks_only = false) {
     std::vector<BCObjectId> flat;
+    flat.reserve(t.steps.size());   // growing a list of this size doubles its peak memory
 
     if (blocks_only) {
         for (auto& step : t.steps) {
@@ -134,9 +135,8 @@ void map_successors(BCDatabase& db, const std::vector<BCObjectId>& t, BCStatusVi
     sv.update_job_progress(t.size());
 }
 
-BCTrace build_chains(BCDatabase& db, const BCTrace& input, BCStatusViewModel& sv, bool first_pass) {
-
-    const std::vector<BCObjectId> flat = flatten(input, first_pass);
+// Glues objects that always follow each other into blocks. The list is taken over, to free it on return
+BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, BCStatusViewModel& sv) {
 
     map_successors(db, flat, sv);
 
@@ -195,6 +195,7 @@ BCTrace build_chains(BCDatabase& db, const BCTrace& input, BCStatusViewModel& sv
     sv.update_job_progress(glue.size());
     sv.setup_job("Optimizing trace", flat.size());
     BCTrace trace;
+    trace.steps.reserve(flat.size());   // only the pages that get written take up memory
     
     for (size_t i=0;i<flat.size();) {
         BCObjectId curr = flat[i];
@@ -214,12 +215,11 @@ BCTrace build_chains(BCDatabase& db, const BCTrace& input, BCStatusViewModel& sv
 
     sv.update_job_progress(flat.size());
     
-    return inflate(db, trace, input, sv);
+    return trace;
 
 }
 
-BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
-    BCTrace t = src;
+BCTrace deloop(BCDatabase& db, BCTrace t, BCStatusViewModel& sv) {
     uint32_t loop_id = db.store.loops().size() + 1;
     sv.setup_job("Collapsing loops", MAX_LOOP_SIZE * 100);
     for (int s=1;s<=MAX_LOOP_SIZE;s++) {
@@ -265,6 +265,7 @@ BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
                 next_report = i + n / 100 + 1;
             }
         }
+        std::vector<BCObjectId>().swap(flat);
         int prev_idx = 0;
         for (auto& step : stage.steps) {
             if (auto* id = std::get_if<BCObjectId>(&step)) {
@@ -293,7 +294,7 @@ BCTrace deloop(BCDatabase& db, const BCTrace& src, BCStatusViewModel& sv) {
 
 BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
-    BCTrace raw_data;
+    std::vector<BCObjectId> raw_data;
     std::ifstream f(path, std::ios::binary);
 
     f.seekg(0, std::ios::end);
@@ -317,7 +318,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     const bool compressed = hdr.version >= 4 && hdr.flags != BC_FLAGS_UNSET && (hdr.flags & BC_FLAG_COMPRESSED);
 
     uint64_t trace_length = buffer.size() / record_size; // Warning: rough
-    raw_data.steps.reserve(trace_length);
+    raw_data.reserve(trace_length);
     // The record count of a compressed trace isn't known, so show thousandths of the file
     sv.setup_job("Loading trace", compressed ? 1000 : trace_length);
     std::vector<char> inflated;
@@ -435,7 +436,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     //     enrique = true;
                     // }
                     BCInsertionResult r = db.store.insert_basic_block("", addr);
-                    raw_data.push_object(r.id);
+                    raw_data.push_back(r.id);
                     records += record_size;
 
                     if (!compressed) sv.update_job_progress(prog++);
@@ -516,7 +517,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 // printf("After syscall insert: modules_.size()=%zu first_module_start=0x%lx\n",
                     // db.store.modules().size(),
                     // db.store.modules().empty() ? 0 : db.store.modules()[0]->start);
-                raw_data.push_object(r.id);
+                raw_data.push_back(r.id);
 
                 report_progress();
                 break;
@@ -565,26 +566,28 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
     }
 
-    raw_data.steps.shrink_to_fit();
+    std::vector<char>().swap(buffer);
+    std::vector<char>().swap(inflated);
 
     printf("Architecture: %s \nHash: %X \n", (hdr.arch ? "x64" : "x86"), db.crc_hash);
     printf("Loaded %zu basic blocks and %zu trace steps\n", db.store.basic_blocks().size(), raw_data.size());
 
-    BCTrace t1 = build_chains(db, raw_data, sv, true);
-    BCTrace t3 = deloop(db, t1, sv);
-    // BCTrace t3 = build_chains(db, t2, sv, false);
+    // Each stage takes over the previous one's trace, so that only one copy stays in memory
+    BCTrace t1 = build_chains(db, std::move(raw_data), sv);
+    BCTrace t2 = deloop(db, std::move(t1), sv);
+    // BCTrace t3 = inflate(db, build_chains(db, flatten(t2, false), sv), t2, sv);
 
     std::cout << "Saving...\n";
 
-    db.apply_trace(t3);
+    db.apply_trace(std::move(t2));
     db.apply_prevs_nexts(sv);
     db.find_hot_cold_blocks(sv);
 
     std::ofstream out("final_timeline.txt");
-    sv.setup_job("Writing the timeline", t3.steps.size());
+    sv.setup_job("Writing the timeline", db.trace.steps.size());
     uint64_t written = 0;
     
-    for (const BCTraceStep& s : t3.steps) {
+    for (const BCTraceStep& s : db.trace.steps) {
         std::visit(Overload {
             [&](BCObjectId id) {
                 out << db.store.get(id)->name << '\n';
@@ -595,7 +598,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
         }, s);
         if ((++written & 0xFFFF) == 0) sv.update_job_progress(written);
     }
-    sv.update_job_progress(t3.steps.size());
+    sv.update_job_progress(db.trace.steps.size());
 
     std::cout << "Output trace saved\n";
 
