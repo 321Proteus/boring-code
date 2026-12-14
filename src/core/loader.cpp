@@ -555,8 +555,30 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 break;
             }
 
+            case EV_EXCEPTION: {
+                bc_exception_trace_t info;
+                if (sizeof(info) > (size_t)(end - ptr)) {
+                    sv.show_error("The trace has a truncated exception record, loading stopped there");
+                    ptr = end;
+                    break;
+                }
+
+                memcpy(&info, ptr, sizeof(info));
+                ptr += sizeof(info);
+                prog += sizeof(info) / record_size;
+
+                raw_data.push_object(db.store.insert_exception(info).id);
+
+                report_progress();
+                break;
+            }
+
             default: {
-                printf("Unrecognized event type %X (0x%tx)\n", eh.type, ptr - buffer.data() + 0x10);
+                char msg[96];
+                snprintf(msg, sizeof(msg), "Unrecognized event type %X at 0x%zx, loading stopped there",
+                    eh.type, (size_t)(ptr - buffer.data()) + sizeof(Header) - sizeof(eh));
+                sv.show_error(msg);
+                ptr = end;
             }
         }
 

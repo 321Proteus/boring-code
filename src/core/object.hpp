@@ -8,7 +8,7 @@
 #include <vector>
 #include "syscall.hpp"
 
-enum class BCObjectType : uint8_t { BasicBlock, Block, Loop, Module, Syscall };
+enum class BCObjectType : uint8_t { BasicBlock, Block, Loop, Module, Syscall, Exception };
 
 struct BCObjectId {
     uint64_t raw = 0;
@@ -152,6 +152,22 @@ public:
 
     BCSyscall() = default;
     
+    BCAddr primary_addr() const override { return 0; };
+    std::vector<BCAddr> get_code_addrs() const override { return {}; };
+    void dispatch_details(const BCDetailsViewModel& vm) const override;
+
+};
+
+/* An exception (Windows) or signal (Linux) raised in the traced process */
+class BCException : public BCObject {
+public:
+
+    bc_exception_trace_t info;
+
+    BCException(BCObjectId id, const std::string& name, const bc_exception_trace_t& info)
+        : BCObject(id, name), info(info) {}
+
+    // Like syscalls, not a code object: its address would merge it into the surrounding blocks
     BCAddr primary_addr() const override { return 0; };
     std::vector<BCAddr> get_code_addrs() const override { return {}; };
     void dispatch_details(const BCDetailsViewModel& vm) const override;

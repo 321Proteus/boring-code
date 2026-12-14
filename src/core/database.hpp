@@ -29,6 +29,7 @@ public:
     BCLoop*             get_loop(BCObjectId id) const;
     BCModule*           get_module(BCObjectId id) const;
     BCSyscall*          get_syscall_instance(BCObjectId id) const;
+    BCException*        get_exception(BCObjectId id) const;
 
     BCBlock*            get_block(uint32_t index) const;
     BCBasicBlock*       get_bbl(uint32_t index) const;
@@ -46,6 +47,7 @@ public:
     BCInsertionResult   insert_module(uint32_t id, BCAddr start, BCAddr end, const std::string& name, const std::string& path);
     BCInsertionResult   insert_syscall_instance(uint32_t def_id, bc_syscall_gateway_t gw, const std::vector<BCSyscallArg>& args,
                             std::vector<BCSyscallMem> mems);
+    BCInsertionResult   insert_exception(const bc_exception_trace_t& info);
 
     void insert_syscall_def(uint32_t def_id, uint32_t sysnum, const std::string& name);
     const BCSyscallDef& get_or_create_def(uint32_t def_id);
@@ -95,6 +97,7 @@ private:
     std::vector<std::unique_ptr<BCLoop>>        loops_;
     std::vector<std::unique_ptr<BCModule>>      modules_;
     std::vector<std::unique_ptr<BCSyscall>>     syscalls_;
+    std::vector<std::unique_ptr<BCException>>   exceptions_;
 
     std::unordered_map<BCAddr, uint32_t>                basic_blocks_addrs_;
     std::unordered_map<std::string, BCObjectId>         names_;

@@ -88,6 +88,22 @@ void ConsoleViewModel::show_details(const BCSyscall& syscall) const {
 
 }
 
+void ConsoleViewModel::show_details(const BCException& exception) const {
+    display_object_info(exception);
+
+    const bc_exception_trace_t& e = exception.info;
+
+    std::cout << "Code: \t\t\t" << "0x" << to_hex(e.code) << '\n';
+    std::cout << "Address: \t\t" << "0x" << to_hex(e.pc) << '\n';
+    std::cout << "Thread: \t\t" << e.thread_id << '\n';
+
+    std::cout << "Registers: \n";
+    std::cout << "\tAX " << to_hex(e.xax) << "\tBX " << to_hex(e.xbx)
+              << "\tCX " << to_hex(e.xcx) << "\tDX " << to_hex(e.xdx) << '\n';
+    std::cout << "\tSI " << to_hex(e.xsi) << "\tDI " << to_hex(e.xdi)
+              << "\tBP " << to_hex(e.xbp) << "\tSP " << to_hex(e.xsp) << '\n';
+}
+
 void ConsoleViewModel::show_trace(BCDatabase* db) const {
     
 }

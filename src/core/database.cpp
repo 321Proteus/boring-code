@@ -63,6 +63,11 @@ BCSyscall* BCObjectStore::get_syscall_instance(BCObjectId id) const {
     return (i < syscalls_.size() ? syscalls_[i].get() : nullptr);
 }
 
+BCException* BCObjectStore::get_exception(BCObjectId id) const {
+    uint32_t i = id.index();
+    return (i < exceptions_.size() ? exceptions_[i].get() : nullptr);
+}
+
 BCObject* BCObjectStore::get(BCObjectId id) const {
     // printf("get() raw=0x%llx type=%d index=%u\n", 
     //     (unsigned long long)id.raw,
@@ -77,6 +82,8 @@ BCObject* BCObjectStore::get(BCObjectId id) const {
             return get_loop(id); break;
         case BCObjectType::Syscall:
             return get_syscall_instance(id); break;
+        case BCObjectType::Exception:
+            return get_exception(id); break;
         default:
             return nullptr; break;
     }
@@ -190,6 +197,18 @@ BCInsertionResult BCObjectStore::insert_syscall_instance(
 
     if (!names_.count(def.name)) names_[def.name] = id;
     syscalls_.push_back(std::move(obj));
+
+    return { id, true };
+
+}
+
+BCInsertionResult BCObjectStore::insert_exception(const bc_exception_trace_t& info) {
+
+    BCObjectId id = { (uint32_t)exceptions_.size(), BCObjectType::Exception };
+    std::string name = "EXC_" + to_hex(info.code) + "@" + to_hex(info.pc);
+
+    if (!names_.count(name)) names_[name] = id;
+    exceptions_.push_back(std::make_unique<BCException>(id, name, info));
 
     return { id, true };
 

@@ -153,6 +153,35 @@ void QtViewModel::show_details(const BCLoop& loop) const {
 
 }
 
+void QtViewModel::show_details(const BCException& exception) const {
+
+    ui.details_view->clear();
+
+    show_object_info(*ui.details_view, exception);
+
+    const bc_exception_trace_t& e = exception.info;
+
+    auto add = [](auto* parent, const QString& name, uint64_t value) {
+        QTreeWidgetItem* item = new QTreeWidgetItem(parent);
+        item->setText(0, name);
+        item->setText(1, QString::fromStdString("0x" + to_hex(value)));
+        return item;
+    };
+
+    add(ui.details_view, "Code", e.code);
+    add(ui.details_view, "Address", e.pc);
+    add(ui.details_view, "Thread", e.thread_id)->setText(1, QString::number(e.thread_id));
+
+    QTreeWidgetItem* regs = new QTreeWidgetItem(ui.details_view);
+    regs->setText(0, "Registers");
+    add(regs, "AX", e.xax);  add(regs, "BX", e.xbx);
+    add(regs, "CX", e.xcx);  add(regs, "DX", e.xdx);
+    add(regs, "SI", e.xsi);  add(regs, "DI", e.xdi);
+    add(regs, "BP", e.xbp);  add(regs, "SP", e.xsp);
+    regs->setExpanded(true);
+
+}
+
 void QtViewModel::show_details(const BCSyscall& syscall) const {
 
     ui.details_view->clear();

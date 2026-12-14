@@ -59,6 +59,9 @@ public:
                 if (id.type() == BCObjectType::Syscall) {
                     return "SYSCALL";
                 }
+                if (id.type() == BCObjectType::Exception) {
+                    return "EXCEPTION";
+                }
                 // else return QString::fromStdString(db->store.get_module_for_obj(*obj)->name);
                 else return QString("%1/%2/%3").arg(id.index()).arg((uint8_t)id.type()).arg(mod == nullptr ? "NULL" : mod->name);
             }
