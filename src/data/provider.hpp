@@ -14,6 +14,7 @@ struct BCInstruction {
     uint16_t size;
     std::string mnemonic;
     std::string op_str;
+    std::vector<uint8_t> bytes;
 };
 class BCCodeProvider {
 public:
@@ -25,6 +26,7 @@ public:
 
     virtual std::vector<uint8_t> get_instructions(BCAddr runtime_base, BCAddr va, size_t count) = 0;
     virtual std::vector<BCInstruction> get_bb(BCAddr va) = 0;
+    virtual bool is_64bit() const = 0;
 
     // Finds the closest exported symbol at or before va. offset is the distance from its start
     // (0 means va is exactly the function entry). Returns false if the provider has no symbols.

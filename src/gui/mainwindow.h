@@ -6,6 +6,9 @@
 #include "view.hpp"
 #include "worker.hpp"
 #include "data/session.hpp"
+#include "analysis/simplifier.hpp"
+#include <QCheckBox>
+#include <QListWidgetItem>
 #include <QMainWindow>
 #include <memory>
 
@@ -26,6 +29,10 @@ public:
 
 private:
     void setupShortcuts();
+    void updateCodeView();
+    void startSimplifying();
+    void showSimplified(const BCSimplified& result, const QStringList& notes);
+    void toggleDetails(QListWidgetItem* item);
 
 private slots:
     void onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected);
@@ -44,5 +51,15 @@ private:
     QThread* worker_thread = nullptr;
     BCWorker* worker = nullptr;
     std::unique_ptr<QtViewModel> view;
+
+    struct CodeSelection {
+        std::vector<std::vector<BCInstruction>> path;
+        QStringList notes;
+        bool x64 = false;
+    };
+    QCheckBox* simplify_box = nullptr;
+    CodeSelection selection;
+    QThread* simplify_thread = nullptr;
+    bool selection_changed = false;
 };
 #endif // MAINWINDOW_H

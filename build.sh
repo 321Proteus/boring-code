@@ -17,7 +17,7 @@ fi
 DYNAMORIO_PATH=/opt/dynamorio/cmake
 DRMEMORY_PATH=/opt/drmemory/drmf
 
-cmake --preset $PRESET -DDynamoRIO_DIR=$DYNAMORIO_PATH -DDrMemoryFramework_DIR=$DRMEMORY_PATH
+cmake --preset $PRESET -DDynamoRIO_DIR=$DYNAMORIO_PATH -DDrMemoryFramework_DIR=$DRMEMORY_PATH ${TRITON_ROOT:+-DTRITON_ROOT=$TRITON_ROOT}
 cmake --build build/$PRESET --parallel $(nproc)
 
 echo "Updating .clangd..."

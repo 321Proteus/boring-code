@@ -399,6 +399,8 @@ public:
 
     }
 
+    bool is_64bit() const override { return is_x64; }
+
     std::vector<BCInstruction> get_bb(BCAddr va) override {
 
         std::vector<BCInstruction> v;
@@ -422,7 +424,7 @@ public:
             if (count == 0) break;
 
             BCInstruction inst = {
-                va, insn->size, insn->mnemonic, insn->op_str
+                va, insn->size, insn->mnemonic, insn->op_str, { insn->bytes, insn->bytes + insn->size }
             };
 
 

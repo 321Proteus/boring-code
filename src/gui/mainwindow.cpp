@@ -71,6 +71,15 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     PanelWidget::attach(ui->TraceView);
     PanelWidget::attach(ui->CodeView);
 
+    simplify_box = new QCheckBox("Simplify", this);
+    simplify_box->setEnabled(analysis_available());
+    simplify_box->setToolTip(analysis_available()
+        ? "Show what the selected steps do instead of their instructions"
+        : "BoringCode was built without Triton");
+    ui->leftLayout->insertWidget(0, simplify_box);
+    connect(simplify_box, &QCheckBox::toggled, this, &MainWindow::updateCodeView);
+    connect(ui->CodeView, &QListWidget::itemDoubleClicked, this, &MainWindow::toggleDetails);
+
     ui->TraceView->horizontalHeader()->setVisible(true);
 
     featured_panel = new FeaturedPanel(ui->tab_2);
@@ -99,6 +108,7 @@ void MainWindow::setupShortcuts() {
 
 MainWindow::~MainWindow()
 {
+    if (simplify_thread) simplify_thread->wait();
     delete ui;
 }
 
@@ -138,55 +148,192 @@ void MainWindow::onSelectionChanged(const QItemSelection& selected, const QItemS
 
     auto rows = ui->TraceView->selectionModel()->selectedRows();
     BCDatabase* db = this->session.database.get();
-    BCCodeProviderRegistry* prov_reg = this->session.provider_registry.get();
 
-    if (rows.size() >= 1) {
+    updateCodeView();
 
-        ui->CodeView->clear();
-        QList<QString> code;
+    if (rows.size() == 1) {
+        BCObjectId id((quint64)rows.first().data(Qt::UserRole).toULongLong());
+        BCObject* object = db->store.get(id);
+        object->dispatch_details(*session.details_view);
+    }
 
-        if (prov_reg != nullptr) {
-
-            for (const QModelIndex& index : rows) {
-
-                BCObjectId id((quint64)index.data(Qt::UserRole).toULongLong());
-                BCObject* object = db->store.get(id);
-                std::vector<BCAddr> code_addrs = object->get_code_addrs();
-
-                for (const BCAddr address : code_addrs) {
-
-                    BCCodeProvider* prov = prov_reg->find(address);
-                    if (prov != nullptr) {
-                        std::vector<BCInstruction> bb = prov->get_bb(address);
-
-                        for (const BCInstruction& in : bb) {
-                            QListWidgetItem* el = new QListWidgetItem();
-                            QString line = QString("%1\t%2\t%3").arg(to_hex(in.va), in.mnemonic, in.op_str);
-                            code.append(line);
-                        }
-                    }
-
-                }
-            }
-            
-            ui->CodeView->addItems(code);
-
-        }
-
-        if (rows.size() == 1) {
-            BCObjectId id((quint64)rows.first().data(Qt::UserRole).toULongLong());
-            BCObject* object = db->store.get(id);
-            object->dispatch_details(*session.details_view);
-        }
-        
-    } else {
-
+    if (rows.isEmpty()) {
         for (int i=0;i<ui->DetailsView->topLevelItemCount();i++) {
             auto item = ui->DetailsView->topLevelItem(i);
             item->takeChildren();
             item->setText(1, "");
         }
     }
+
+}
+
+void MainWindow::updateCodeView() {
+
+    BCDatabase* db = session.database.get();
+    BCCodeProviderRegistry* prov_reg = session.provider_registry.get();
+    if (!db || !ui->TraceView->selectionModel()) return;
+
+    auto rows = ui->TraceView->selectionModel()->selectedRows();
+    std::sort(rows.begin(), rows.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+
+    ui->CodeView->clear();
+    selection = {};
+    if (rows.isEmpty() || !prov_reg) return;
+
+    for (const QModelIndex& index : rows) {
+
+        BCObjectId id((quint64)index.data(Qt::UserRole).toULongLong());
+        BCObject* object = db->store.get(id);
+
+        if (id.type() == BCObjectType::Loop)
+            selection.notes << QString("Only one iteration of %1 is shown").arg(QString::fromStdString(object->name));
+        if (id.type() == BCObjectType::Syscall)
+            selection.notes << QString("%1 is not modelled").arg(QString::fromStdString(object->name));
+
+        for (const BCAddr address : object->get_code_addrs()) {
+            BCCodeProvider* prov = prov_reg->find(address);
+            if (prov != nullptr) selection.x64 = prov->is_64bit();
+            selection.path.push_back(prov ? prov->get_bb(address) : std::vector<BCInstruction>{});
+        }
+    }
+
+    if (simplify_box->isChecked()) {
+        ui->CodeView->addItem("Simplifying...");
+        startSimplifying();
+        return;
+    }
+
+    QStringList code;
+    for (const auto& bb : selection.path)
+        for (const BCInstruction& in : bb)
+            code.append(QString("%1\t%2\t%3").arg(to_hex(in.va), in.mnemonic, in.op_str));
+    ui->CodeView->addItems(code);
+
+}
+
+void MainWindow::startSimplifying() {
+
+    if (simplify_thread) {
+        selection_changed = true;
+        return;
+    }
+    selection_changed = false;
+
+    auto result = std::make_shared<BCSimplified>();
+    simplify_thread = QThread::create([result, path = selection.path, x64 = selection.x64]() {
+        *result = simplify_path(path, x64);
+    });
+
+    simplify_thread->setStackSize(64 * 1024 * 1024);
+
+    connect(simplify_thread, &QThread::finished, this, [this, result, notes = selection.notes]() {
+        simplify_thread->deleteLater();
+        simplify_thread = nullptr;
+        if (!simplify_box->isChecked()) return;
+        if (selection_changed) {
+            if (!selection.path.empty()) startSimplifying();
+        } else if (!selection.path.empty()) {
+            showSimplified(*result, notes);
+        }
+    });
+
+    simplify_thread->start();
+
+}
+
+namespace {
+
+constexpr int DETAILS_ROLE = Qt::UserRole;          // QStringList, empty on ordinary lines
+constexpr int SHOWN_ROLE = Qt::UserRole + 1;        // how many lines are currently underneath
+constexpr int SHORT_LINE = 120;
+constexpr int DETAIL_LINE = 100;
+
+QStringList wrapLine(const QString& text) {
+    QStringList lines;
+    int from = 0, depth = 0;
+
+    while (from < text.size()) {
+        const int indent = 4 + 2 * std::min(depth, 20);
+
+        int length = std::min<int>(DETAIL_LINE, text.size() - from);
+        if (from + length < text.size()) {
+            const int space = text.lastIndexOf(' ', from + length - 1);
+            if (space > from) length = space - from + 1;
+        }
+
+        const QString piece = text.mid(from, length);
+        lines << QString(indent, ' ') + piece;
+        depth = std::max<int>(0, depth + piece.count('(') - piece.count(')'));
+        from += length;
+    }
+    
+    return lines;
+}
+
+}
+
+void MainWindow::showSimplified(const BCSimplified& result, const QStringList& notes) {
+
+    ui->CodeView->clear();
+
+    auto comment = [this](const QString& text, const QColor& colour = Qt::darkGray) {
+        QListWidgetItem* item = new QListWidgetItem(text, ui->CodeView);
+        item->setForeground(colour);
+    };
+
+    if (!result.error.empty()) {
+        comment("Could not simplify: " + QString::fromStdString(result.error), Qt::darkRed);
+        return;
+    }
+
+    comment(QString("; %1 instructions, %2 effects. Right-hand sides are values from before the selection")
+        .arg(result.instructions).arg(result.effects.size()));
+    for (const QString& note : notes) comment("; " + note);
+    for (const std::string& note : result.notes) comment("; " + QString::fromStdString(note));
+
+    for (const BCEffect& effect : result.effects) {
+        const QString target = QString::fromStdString(effect.target);
+        const QString line = target + (effect.target == "jumps to" ? " " : " = ") + QString::fromStdString(effect.value);
+
+        QListWidgetItem* item = new QListWidgetItem(ui->CodeView);
+        if (line.size() <= SHORT_LINE && effect.where.empty()) {
+            item->setText(line);
+            continue;
+        }
+
+        QStringList details;
+        if (line.size() > SHORT_LINE) details << wrapLine(line);
+        if (!effect.where.empty()) details << "  where";
+        for (const std::string& definition : effect.where) details << wrapLine(QString::fromStdString(definition));
+
+        item->setText(line.size() > SHORT_LINE
+            ? line.left(SHORT_LINE) + QString("...  [+] %1 characters").arg(line.size())
+            : line + "  [+]");
+        item->setData(DETAILS_ROLE, details);
+        item->setToolTip("Double click to expand or collapse");
+    }
+
+}
+
+void MainWindow::toggleDetails(QListWidgetItem* item) {
+
+    const QStringList details = item->data(DETAILS_ROLE).toStringList();
+    if (details.isEmpty()) return;
+
+    const int row = ui->CodeView->row(item);
+    const int shown = item->data(SHOWN_ROLE).toInt();
+
+    if (shown) {
+        for (int i = 0; i < shown; i++) delete ui->CodeView->takeItem(row + 1);
+    } else {
+        for (int i = 0; i < details.size(); i++) {
+            ui->CodeView->insertItem(row + 1 + i, details[i]);
+            ui->CodeView->item(row + 1 + i)->setForeground(Qt::darkBlue);
+        }
+    }
+
+    item->setData(SHOWN_ROLE, shown ? 0 : (int)details.size());
+    item->setText(shown ? item->text().replace("[-]", "[+]") : item->text().replace("[+]", "[-]"));
 
 }
 

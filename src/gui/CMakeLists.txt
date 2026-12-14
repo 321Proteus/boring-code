@@ -66,6 +66,7 @@ endif()
 target_link_libraries(BoringCode PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     BoringCodeAppCommon
+    BoringCodeAnalysis
 )
 
 # Qt for iOS sets MACOSX_BUNDLE_GUI_IDENTIFIER automatically since Qt 6.1.

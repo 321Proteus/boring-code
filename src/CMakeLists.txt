@@ -63,6 +63,8 @@ target_link_libraries(BoringCodeAppCommon INTERFACE BoringCodeDirect)
 add_executable(BoringCodeCLI ${APP_CLI_SOURCES})
 target_link_libraries(BoringCodeCLI PRIVATE BoringCodeAppCommon)
 
+add_subdirectory(analysis)
+
 if (CMAKE_SIZEOF_VOID_P EQUAL 8)
     add_subdirectory(gui)
 endif()
