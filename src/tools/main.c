@@ -28,7 +28,6 @@ uint32_t                tls_raw_offset;
 drx_buf_t*              trace_buf;
 
 static void*            write_lock;
-void*                   print_lock;
 static file_t           out_file;
 static file_t           log_file;
 
@@ -449,7 +448,6 @@ static void event_exit(void) {
     dr_close_file(out_file);
 
     dr_mutex_destroy(write_lock);
-    dr_mutex_destroy(print_lock);
     drvector_delete(&syscall_defs);
 
     dr_raw_tls_cfree(tls_raw_offset, 1);
@@ -521,7 +519,6 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
     DR_ASSERT_MSG(trace_buf != NULL, "Failed to create the trace buffer");
 
     write_lock = dr_mutex_create();
-    print_lock = dr_mutex_create();
     drvector_init(&syscall_defs, 128, false, free_syscall_def);
 
     dr_set_client_name("BoringTool Tracer", "http://dynamorio.org/");

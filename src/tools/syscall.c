@@ -1,3 +1,4 @@
+#include <string.h>
 #include "core/format.h"
 #include "drsyscall.h"
 #include "drvector.h"
@@ -30,9 +31,27 @@ static bool set_arg_cb(drsys_arg_t* arg, void* user_data) {
 
 }
 
-static bc_syscall_mem_type_t translate_mem_type(drsys_param_type_t type) {
-    switch (type) {
+/* Dr. Syscall types some strings inside of wide structures (like LOGFONTW) as narrow ones */
+static bool in_wide_struct(const char* arg_name) {
+    const char* dot = arg_name ? strchr(arg_name, '.') : NULL;
+    return dot != NULL && dot != arg_name && dot[-1] == 'W';
+}
+
+static bool looks_narrow(const byte* data, size_t count) {
+    size_t len = 0;
+    while (len < count && data[len] >= 0x20 && data[len] < 0x7F) len++;
+
+    return len >= 2 && (len == count || data[len] == 0);
+}
+
+static bc_syscall_mem_type_t translate_mem_type(const drsys_arg_t* arg, const byte* data, size_t count) {
+
+    if (arg->arg_name != NULL && strcmp(arg->arg_name, "UNICODE_STRING content") == 0) return BC_MEM_WSTRING;
+
+    switch (arg->type) {
     case DRSYS_TYPE_CSTRING:
+        if (in_wide_struct(arg->arg_name) && !looks_narrow(data, count)) return BC_MEM_WSTRING;
+        return BC_MEM_STRING;
     case DRSYS_TYPE_CARRAY:   return BC_MEM_STRING;
     case DRSYS_TYPE_CWSTRING:
     case DRSYS_TYPE_CWARRAY:  return BC_MEM_WSTRING;
@@ -58,12 +77,12 @@ static bool set_memarg_cb(drsys_arg_t* arg, void* user_data) {
     mem->size     = arg->size > UINT32_MAX ? UINT32_MAX : (uint32_t)arg->size;
     mem->ordinal  = (int8_t)arg->ordinal;
     mem->mode     = (uint8_t)arg->mode;
-    mem->type     = (uint8_t)translate_mem_type(arg->type);
 
     size_t read = 0;
     dr_safe_read(arg->start_addr, arg->size < BC_SYSCALL_MEM_MAX ? arg->size : BC_SYSCALL_MEM_MAX,
         mem->data, &read);
     mem->captured = (uint16_t)read;
+    mem->type     = (uint8_t)translate_mem_type(arg, mem->data, read);
 
     drvector_append(data->mems, mem);
 

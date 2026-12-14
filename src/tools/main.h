@@ -19,7 +19,6 @@ static const bool x64 = false;
 extern reg_id_t         tls_raw_base;
 extern uint32_t         tls_raw_offset;
 extern drx_buf_t*       trace_buf;
-extern void*            print_lock;
 
 typedef struct {
     app_pc start;
