@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@ uint32_t                tls_raw_offset;
 drx_buf_t*              trace_buf;
 
 static void*            write_lock;
+void*                   print_lock;
 static file_t           out_file;
 static file_t           log_file;
 
@@ -38,7 +40,8 @@ static volatile int     thread_exit = false;
 static bool             copy_modules = false;
 static bool             compress_chunks = false;
 static int              tls_idx;
-static char             module_path[128];
+#define TRACE_NAME_SIZE 512
+static char             module_path[TRACE_NAME_SIZE + 16];
 
 static drvector_t       syscall_defs;
 
@@ -55,6 +58,23 @@ static voidpf zalloc_dr(voidpf opaque, uInt items, uInt size) {
 static void zfree_dr(voidpf opaque, voidpf address) {
     byte* p = (byte*)address - ZALLOC_PREFIX;
     dr_global_free(p, *(size_t*)p);
+}
+
+static void log_printf(const char* fmt, ...) {
+    char buf[1024];
+    buf[0] = '\0';
+
+    va_list ap;
+    va_start(ap, fmt);
+    int len = dr_vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    if (len < 0) {
+        buf[sizeof(buf) - 1] = '\0';
+        len = (int)strlen(buf);
+    }
+
+    dr_write_file(log_file, buf, len);
 }
 
 static void write_bbl_chunk(void* drcontext, const void* records, size_t count) {
@@ -215,9 +235,7 @@ static void event_thread_init(void* drcontext) {
 
     drmgr_set_tls_field(drcontext, tls_idx, data);
     
-    char buf[32];
-    int l = dr_snprintf(buf, sizeof(buf), "Thread %d (vid %d) init\n", dr_get_thread_id(drcontext), vid);
-    dr_write_file(log_file, buf, l);
+    log_printf("Thread %d (vid %d) init\n", dr_get_thread_id(drcontext), vid);
     dr_fprintf(STDERR, "Thread %d (vid %d) init\n", dr_get_thread_id(drcontext), vid);
 
 }
@@ -229,11 +247,9 @@ static void event_thread_exit(void* drcontext) {
     thread_data_t* data = (thread_data_t*)drmgr_get_tls_field(drcontext, tls_idx);
     thread_counter_t vid = data->virtual_id;
 
-    char buf[32];
-    int l = dr_snprintf(buf, sizeof(buf), "Thread %d (vid %d) exit\n", dr_get_thread_id(drcontext), vid);
+    log_printf("Thread %d (vid %d) exit\n", dr_get_thread_id(drcontext), vid);
     dr_fprintf(STDERR, "Thread %d (vid %d) exit\n", dr_get_thread_id(drcontext), vid);
-    
-    dr_write_file(log_file, buf, l);
+
     dr_flush_file(log_file);
 
     if (compress_chunks) {
@@ -247,7 +263,7 @@ static void event_thread_exit(void* drcontext) {
 
 static void copy_module(int id, const char* name, const char* path) {
 
-    char filename[256];
+    char filename[TRACE_NAME_SIZE + 512];
     snprintf(filename, sizeof(filename), "%s/%04d_%s", module_path, id, name);
 
     file_t src = dr_open_file(path, DR_FILE_READ);
@@ -292,14 +308,12 @@ static void event_module_load(void *drcontext, const module_data_t *info, bool l
     bc_trace_event_header_t header = { 0xFF, EV_MODULE, 1 };
     write_event(drcontext, mod, total_size, header);
 
-    char buf[512];
-    int l = dr_snprintf(buf, sizeof(buf),
+    log_printf(
     "Loaded module %s (#%d)\n\tStart: %llX\n\tEnd: %llX\n\tEP: %p\n\tPath: %s\n\n",
         name, mod->module_id, mod->start, mod->end, info->entry_point, path
     );
 
     dr_global_free(mod, total_size);
-    dr_write_file(log_file, buf, l);
 
 }
 
@@ -354,16 +368,13 @@ dr_emit_flags_t event_basic_block(void *drcontext, void *tag,
 static void save_exception(bc_exception_trace_t e, thread_id_t global_id) {
 
     dr_fprintf(STDERR, "Exception %X\n", e.code);
-    char buf[256];
-    int l = dr_snprintf(buf, sizeof(buf), 
+    log_printf(
         "Thread %d (vid %d) Exception %X at %llX\n"
         "EAX: %llX EBX: %llX ECX: %llX EDX: %llX\n"
         "ESI: %llX EDI: %llX EBP: %llX ESP: %llX\n",
         global_id, e.thread_id, e.code, e.pc,
         e.xax, e.xbx, e.xcx, e.xdx,
         e.xsi, e.xdi, e.xbp, e.xsp);
-        
-    dr_write_file(log_file, buf, l);
 
     bc_trace_event_header_t header = { 0xFF, EV_EXCEPTION, 1 };
     write_event(dr_get_current_drcontext(), &e, sizeof(bc_exception_trace_t), header);
@@ -422,13 +433,14 @@ static void event_post_syscall(void* drcontext, int sysnum) {
 static void event_exit(void) {
 
     dr_printf("Stopping\n");
-    dr_write_file(log_file, "App closed\n", 10);
+    log_printf("App closed\n");
     dr_flush_file(log_file);
 
     dr_close_file(log_file);
     dr_close_file(out_file);
 
     dr_mutex_destroy(write_lock);
+    dr_mutex_destroy(print_lock);
     drvector_delete(&syscall_defs);
 
     dr_raw_tls_cfree(tls_raw_offset, 1);
@@ -449,13 +461,17 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
 #endif
 
     bool custom_name = false;
-    char trace_name[64];
+    char trace_name[TRACE_NAME_SIZE];
     Header hdr;
 
     for (int i=0;i<argc;i++) {
         if (strcmp(argv[i], "-o") == 0 && i != argc - 1) {
             custom_name = true;
-            sprintf(trace_name, "%s", argv[i+1]);
+            if (strlen(argv[i+1]) >= sizeof(trace_name)) {
+                dr_fprintf(STDERR, "The output path is too long\n");
+                dr_abort();
+            }
+            strcpy(trace_name, argv[i+1]);
         }
         if (strcmp(argv[i], "-n") == 0 && i != argc - 1) {
             max_trace_size = strtol(argv[i+1], NULL, 10);
@@ -496,6 +512,7 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
     DR_ASSERT_MSG(trace_buf != NULL, "Failed to create the trace buffer");
 
     write_lock = dr_mutex_create();
+    print_lock = dr_mutex_create();
     drvector_init(&syscall_defs, 128, false, free_syscall_def);
 
     dr_set_client_name("BoringTool Tracer", "http://dynamorio.org/");
@@ -507,10 +524,8 @@ DR_EXPORT void dr_client_main(client_id_t id, int argc, const char* argv[])
 
         const char* path = main_mod->full_path;
 
-        char buf[256];
-        int l = dr_snprintf(buf, sizeof(buf),
+        log_printf(
         "Starting analysis of target \"%s\"\nArgs: max_trace_size=%d, copy_modules=%s\n", path, max_trace_size, (copy_modules ? "true" : "false"));
-        dr_write_file(log_file, buf, l);
 
         hdr = create_header(path);
 
