@@ -44,6 +44,7 @@ struct BCRuleSubject {
     std::string next_export;                    // empty if it never leads into an export
     uint64_t uses = 0;
     uint64_t degree = 0;                        // predecessors + successors
+    bool user_code = true;                      // false for system libraries and the tracer
 };
 
 struct BCRuleHit {

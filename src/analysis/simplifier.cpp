@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 
 namespace {
 
@@ -23,6 +24,36 @@ using Node = triton::ast::SharedAbstractNode;
 constexpr std::size_t MAX_LLVM_NODES = 2000;
 // Summands looked at before the rest of an address is treated as unknown
 constexpr int MAX_ADDRESS_NODES = 256;
+
+bool converts_back(const std::string& ir) {
+    static const std::set<std::string> known = { "add", "and", "ashr", "icmp", "lshr", "mul", "or", "ret",
+        "sdiv", "select", "sext", "shl", "srem", "sub", "trunc", "udiv", "urem", "xor", "zext" };
+
+    std::istringstream lines(ir);
+    bool inside = false;
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("define ", 0) == 0) { inside = true; continue; }
+        if (line.rfind("}", 0) == 0) inside = false;
+        // Instructions are indented: "  %3 = add i32 %0, %1"
+        if (!inside || line.rfind("  ", 0) != 0) continue;
+
+        const std::size_t assigned = line.find(" = ");
+        std::istringstream words(line.substr(assigned == std::string::npos ? 0 : assigned + 3));
+        std::string opcode;
+        words >> opcode;
+        if (opcode == "tail") words >> opcode;
+
+        if (opcode == "call") {
+            if (line.find("@llvm.bswap.i") == std::string::npos && line.find("@llvm.ctpop.i") == std::string::npos
+                    && line.find("@llvm.fshl.i") == std::string::npos)
+                return false;
+        } else if (!known.count(opcode)) {
+            return false;
+        }
+    }
+    
+    return true;
+}
 
 class Simplifier {
 public:
@@ -233,9 +264,12 @@ private:
 
         if (node->isSymbolized() && triton::ast::childrenExtraction(node, true, false).size() <= MAX_LLVM_NODES) {
             try {
-                // For some expressions this returns nothing, without throwing
-                const Node shorter = ctx.simplify(node, false, true);
-                if (shorter) node = shorter;
+                std::ostringstream ir;
+                ctx.liftToLLVM(ir, node, "check", true);
+                if (converts_back(ir.str())) {
+                    const Node shorter = ctx.simplify(node, false, true);
+                    if (shorter) node = shorter;
+                }
             } catch (const std::exception&) {
                 // Not everything can be lifted to LLVM. The unsimplified form is still correct
             }
