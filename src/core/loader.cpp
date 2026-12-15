@@ -304,6 +304,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     Header hdr; f.read(reinterpret_cast<char*>(&hdr), sizeof(Header));
 
     BCDatabase db;
+    db.crc_hash = hdr.hash;
 
     uint64_t total_size = fsize - (uint64_t)f.tellg();
     std::vector<char> buffer(total_size);
