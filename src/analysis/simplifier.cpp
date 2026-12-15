@@ -126,6 +126,7 @@ public:
             if (ctx.processing(ti) != triton::arch::NO_FAULT)
                 note("Not modelled, results may be wrong: " + in.mnemonic);
             result.instructions++;
+            unpredictable(*insn);
 
             if (!text) {
                 for (const auto& access : ti.getLoadAccess()) record(access.first.getAddress(), false);
@@ -309,7 +310,12 @@ private:
             next_unknown += 0x10000;
             const triton::arch::MemoryAccess mem(at, bytes);
             const uint64_t mask = bytes >= 8 ? ~0ull : (1ull << (8 * bytes)) - 1;
-            ctx.setConcreteMemoryValue(mem, next_unknown & mask);
+            // Narrow values must differ too (the counter's low bits are zero), because they are
+            // often used as offsets, and two equal ones would make different accesses collide
+            uint64_t fake = next_unknown;
+            if (bytes == 2) fake = 0x1000 + 0x40 * (++narrow % 0x3C0);
+            else if (bytes == 1) fake = 0x11 * (++narrow % 0xF) + 0x1;
+            ctx.setConcreteMemoryValue(mem, fake & mask);
 
             BCAddressTerm term;
             const auto from = locations.find(address);
@@ -405,6 +411,59 @@ private:
         }
     }
 
+    // Gives a register an unknown value, shown as name. Triton can't know what a CPU or a
+    // system returns, and would otherwise treat the result as a constant zero
+    void unknown_register(const std::string& reg, const std::string& name) {
+        next_unknown += 0x10000;
+        const auto& r = ctx.getRegister(reg);
+        ctx.setConcreteRegisterValue(r, next_unknown & (r.getBitSize() >= 64 ? ~0ull : (1ull << r.getBitSize()) - 1));
+        ctx.symbolizeRegister(r, alias(name, {}));
+    }
+
+    // Instructions whose results come from outside of the code - rtdsc, cpuid,
+    // rdrand, port input, syscalls and so on
+    void unpredictable(const cs_insn& insn) {
+        std::vector<std::pair<std::string, std::string>> outputs;   // register, what it holds
+        const cs_x86& x86 = insn.detail->x86;
+
+        switch (insn.id) {
+            case X86_INS_RDTSC:  outputs = { { "eax", "lo" }, { "edx", "hi" } }; break;
+            case X86_INS_RDTSCP: outputs = { { "eax", "lo" }, { "edx", "hi" }, { "ecx", "aux" } }; break;
+            case X86_INS_RDPMC: case X86_INS_RDMSR: case X86_INS_XGETBV:
+                outputs = { { "eax", "lo" }, { "edx", "hi" } }; break;
+            case X86_INS_CPUID:
+                outputs = { { "eax", "eax" }, { "ebx", "ebx" }, { "ecx", "ecx" }, { "edx", "edx" } }; break;
+            case X86_INS_RDRAND: case X86_INS_RDSEED: case X86_INS_IN:
+                if (x86.op_count > 0 && x86.operands[0].type == X86_OP_REG)
+                    outputs = { { cs_reg_name(cs, x86.operands[0].reg), "value" } };
+                break;
+            case X86_INS_SYSCALL: case X86_INS_SYSENTER:
+                outputs = { { x64 ? "rax" : "eax", "result" } }; break;
+            case X86_INS_INT:
+                // The Windows and Linux system call gates. Others (int3, int 0x2d) leave eax alone
+                if (x86.op_count > 0 && x86.operands[0].type == X86_OP_IMM
+                        && (x86.operands[0].imm == 0x2e || x86.operands[0].imm == 0x80))
+                    outputs = { { x64 ? "rax" : "eax", "result" } };
+                break;
+            default:
+                return;
+        }
+
+        std::string mnemonic = insn.mnemonic;
+        if (insn.id == X86_INS_INT) mnemonic = "syscall";
+        else if (insn.id == X86_INS_SYSENTER) mnemonic = "syscall";
+        else if (insn.id == X86_INS_RDTSCP) mnemonic = "tsc";
+        else if (insn.id == X86_INS_RDTSC) mnemonic = "tsc";
+        else if (insn.id == X86_INS_IN) mnemonic = "port";
+
+        // The same kind of result appearing again is a different value: tsc, tsc2, tsc3...
+        const int n = ++unpredicted[mnemonic];
+        const std::string base = n == 1 ? mnemonic : mnemonic + std::to_string(n);
+        for (const auto& [reg, part] : outputs)
+            unknown_register(reg, base + "_" + part);
+        // rdrand reports success in cf. To add
+    }
+
     // Records what the reader has to know about an instruction that was just executed
     void inspect(const cs_insn& insn, const triton::arch::Instruction& ti, const BCInstruction* next) {
 
@@ -482,6 +541,8 @@ private:
     std::map<uint64_t, uint32_t> stores;                // address -> widest write
     std::set<uint64_t> known;                           // bytes that have a symbol or were written
     uint64_t next_unknown = 0xA0000000;
+    uint64_t narrow = 0;                                // counts the 1 and 2 byte unknowns
+    std::map<std::string, int> unpredicted;             // how many results of each kind so far
     uint64_t start_sp = 0;
     BCSimplified result;
 
