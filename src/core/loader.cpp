@@ -578,48 +578,9 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     BCTrace t2 = deloop(db, std::move(t1), sv);
     // BCTrace t3 = inflate(db, build_chains(db, flatten(t2, false), sv), t2, sv);
 
-    std::cout << "Saving...\n";
-
     db.apply_trace(std::move(t2));
     db.apply_prevs_nexts(sv);
     db.find_hot_cold_blocks(sv);
 
-    std::ofstream out("final_timeline.txt");
-    sv.setup_job("Writing the timeline", db.trace.steps.size());
-    uint64_t written = 0;
-    
-    for (const BCTraceStep& s : db.trace.steps) {
-        std::visit(Overload {
-            [&](BCObjectId id) {
-                out << db.store.get(id)->name << '\n';
-            },
-            [&](BCLoopInstance li) {
-                out << db.store.get_loop(li.loop_id)->name << " x" << li.iterations << '\n';
-            }
-        }, s);
-        if ((++written & 0xFFFF) == 0) sv.update_job_progress(written);
-    }
-    sv.update_job_progress(db.trace.steps.size());
-
-    std::cout << "Output trace saved\n";
-
-    std::ofstream dict_out("structure_dictionary.txt");
-    for (auto const& block : db.store.blocks()) {
-        dict_out << block.get()->name << ": ";
-        for (const BCObject* m : block.get()->members) {
-            dict_out << m->name << ' ';
-        }
-        dict_out << '\n';
-    }
-    
-    for (auto const& loop : db.store.loops()) {
-        dict_out << loop.get()->name << ": ";
-        for (const BCObject* m : loop.get()->body) {
-            dict_out << m->name << '|' << (char)((uint8_t)m->id.type() + '0') << ' ';
-        }
-        dict_out << '\n';
-    }
-
-    std::cout << "Dictionary saved" << std::endl;
     return db;
 }
