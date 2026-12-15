@@ -1,4 +1,5 @@
 find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 
 if(WIN32)
     find_package(capstone CONFIG REQUIRED)
@@ -61,7 +62,7 @@ target_include_directories(BoringCodeCore PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/ge
 add_library(BoringCodeAppCommon INTERFACE)
 add_library(BoringCodeDirect STATIC ${APP_PROVIDER_DIRECT})
 
-target_link_libraries(BoringCodeCore PUBLIC ${CAPSTONE_TARGET} ZLIB::ZLIB)
+target_link_libraries(BoringCodeCore PUBLIC ${CAPSTONE_TARGET} ZLIB::ZLIB Threads::Threads)
 target_include_directories(BoringCodeCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(BoringCodeDirect PUBLIC BoringCodeCore)

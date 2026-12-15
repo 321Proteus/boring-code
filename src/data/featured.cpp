@@ -2,9 +2,15 @@
 #include "core/database.hpp"
 #include "data/provider.hpp"
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <mutex>
+#include <numeric>
+#include <thread>
 #include <unordered_map>
 
 const char* feature_name(BCFeatureKind kind) {
@@ -29,30 +35,52 @@ std::string fmt(const char* f, Args... args) {
     return buf;
 }
 
+// Windows or Linux system libraries, and the tracer's own modules
+bool is_system_module(const BCModule& module) {
+    std::string path = module.path;
+    for (char& c : path) c = c == '\\' ? '/' : (char)std::tolower((unsigned char)c);
+
+    if (path.size() > 1 && path[1] == ':') path.erase(0, 2);
+    for (const char* directory : { "/windows/", "/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "[vdso]" })
+        if (path.rfind(directory, 0) == 0) return true;
+
+    for (const char* tracer : { "boringtool", "dynamorio", "/drmemory/", "/drio/" })
+        if (path.find(tracer) != std::string::npos) return true;
+    return false;
+}
+
 struct CodeInfo {
     uint32_t instr_count = 0;
     std::vector<BCRuleHit> hits;
 };
 
+// The code providers share a disassembler, so reading code is done under code_lock.
+// Everything after that may run on several objects at once
 CodeInfo scan_code(const BCObject& obj, const BCCodeProviderRegistry& registry, const BCObjectStore& store,
-    const BCRuleSet& rules, const BCAccessAnalyzer& accesses) {
+    const BCRuleSet& rules, const BCAccessAnalyzer& accesses, std::mutex& code_lock) {
 
     CodeInfo info;
     BCRuleSubject subject;
     std::vector<std::vector<BCInstruction>> path;
     bool x64 = false;
 
-    for (BCAddr a : obj.get_code_addrs()) {
-        BCCodeProvider* prov = registry.find(a);
-        if (!prov) continue;
-        std::vector<BCInstruction> bb = prov->get_bb(a);
-        if (bb.empty()) continue;
+    const std::vector<BCAddr> addrs = obj.get_code_addrs();
+    {
+        std::lock_guard<std::mutex> lock(code_lock);
+        for (BCAddr a : addrs) {
+            BCCodeProvider* prov = registry.find(a);
+            if (!prov) continue;
+            std::vector<BCInstruction> bb = prov->get_bb(a);
+            if (bb.empty()) continue;
 
-        x64 = prov->is_64bit();
-        info.instr_count += bb.size();
-        subject.code.insert(subject.code.end(), bb.begin(), bb.end());
-        path.push_back(std::move(bb));
+            x64 = prov->is_64bit();
+            info.instr_count += bb.size();
+            subject.code.insert(subject.code.end(), bb.begin(), bb.end());
+            path.push_back(std::move(bb));
+        }
     }
+
+    const BCModule* module = addrs.empty() ? nullptr : store.get_module_by_addr(addrs.back());
 
     subject.uses = obj.usage_count.value;
     subject.degree = obj.prevs.size() + obj.nexts.size();
@@ -70,6 +98,56 @@ CodeInfo scan_code(const BCObject& obj, const BCCodeProviderRegistry& registry, 
 
     info.hits = rules.evaluate(subject);
     return info;
+}
+
+template <typename Work>
+void for_each_weighted(const std::vector<uint64_t>& weights, unsigned threads, BCStatusViewModel& sv, const Work& work) {
+
+    const std::size_t count = weights.size();
+
+    if (threads <= 1) {
+        uint64_t done = 0;
+        for (std::size_t i = 0; i < count; i++) {
+            work(i);
+            done += weights[i];
+            sv.update_job_progress(done);
+        }
+        return;
+    }
+
+    std::vector<std::size_t> order(count);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return weights[a] > weights[b]; });
+
+    std::atomic<std::size_t> next { 0 };
+    std::atomic<uint64_t> done { 0 };
+    std::atomic<unsigned> running { threads };
+    std::exception_ptr failure;
+    std::mutex failure_lock;
+
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < threads; t++) {
+        pool.emplace_back([&]() {
+            for (std::size_t k = next++; k < count; k = next++) {
+                try {
+                    work(order[k]);
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(failure_lock);
+                    failure = std::current_exception();
+                    next = count;
+                }
+                done += weights[order[k]];
+            }
+            running--;
+        });
+    }
+
+    while (running) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        sv.update_job_progress(done);
+    }
+    for (std::thread& thread : pool) thread.join();
+    if (failure) std::rethrow_exception(failure);
 }
 
 struct Pick { BCObject* obj; double score; std::string reason; };
@@ -114,7 +192,7 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
 
     std::vector<uint64_t> weights;
     weights.reserve(candidates.size());
-    uint64_t total = 0, progress = 0;
+    uint64_t total = 0;
 
     for (const BCObject* obj : candidates) {
         weights.push_back(obj->get_code_addrs().size() + 1);
@@ -133,12 +211,22 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
     std::vector<Pick> large, frequent, central, suspicious, repetitive, starred, matched;
     std::unordered_map<BCObjectId, uint32_t> instr_counts;
 
+    std::vector<CodeInfo> infos(candidates.size());
+    if (registry) {
+        const bool analysing = opts.accesses && rules.needs_accesses();
+        const unsigned threads = analysing ? std::max(1u, std::thread::hardware_concurrency()) : 1;
+        std::mutex code_lock;
+        for_each_weighted(weights, threads, sv, [&](std::size_t c) {
+            infos[c] = scan_code(*candidates[c], *registry, store, rules, opts.accesses, code_lock);
+        });
+    }
+
     for (std::size_t c = 0; c < candidates.size(); c++) {
 
         BCObject* obj = candidates[c];
 
         if (registry) {
-            CodeInfo ci = scan_code(*obj, *registry, store, rules, opts.accesses);
+            const CodeInfo& ci = infos[c];
             instr_counts[obj->id] = ci.instr_count;
 
             if (ci.instr_count >= opts.large_min_instrs)
@@ -175,10 +263,8 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
                 repetitive.push_back({ obj, (1.0 - cv / opts.repeat_max_cv) * std::log2((double)g->second.n + 1),
                     fmt("every ~%.1f steps (+-%.1f), %u times", g->second.m, sd, g->second.n + 1) });
         }
-
-        progress += weights[c];
-        sv.update_job_progress(progress);
     }
+    sv.update_job_progress(total);
 
     std::unordered_map<BCObjectId, BCFeaturedEntry> merged;
 
