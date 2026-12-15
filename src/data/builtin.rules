@@ -16,21 +16,24 @@
 #   user                                           not in a system library or the tracer
 #   uses > 100   size >= 50   degree == 1          executions, instructions, neighbours
 #
+# Suspicious rules apply to user code only: system libraries read the PEB, call
+# syscalls and so on as a matter of course.
+#
 # Reasons may contain {mnemonic} {operands} {address} {syscall} {export}
 
-suspicious 1.0 "Heaven's Gate (far transfer to segment 0x33)" : insn "ljmp|lcall|jmp|call 0x33:*"
-suspicious 0.6 "far call/jump ({operands})"                   : insn "ljmp|lcall|jmp|call 0x*:*" except "* 0x33:*"
-suspicious 0.7 "far return (possible Heaven's Gate exit)"     : insn "retf|lret"
-suspicious 0.8 "raw {mnemonic} instruction"                   : insn "sysenter|syscall"
-suspicious 0.8 "raw syscall (int {operands})"                 : insn "int 0x2e" or insn "int 0x80"
-suspicious 0.7 "int 0x2d (debugger check)"                    : insn "int 0x2d"
-suspicious 0.5 "{mnemonic} executed (debugger trick / exception)" : insn "int3|icebp"
-suspicious 0.6 "cpuid (VM/hypervisor check)"                  : insn "cpuid"
-suspicious 0.6 "{mnemonic} (timing check)"                    : insn "rdtsc|rdtscp"
-suspicious 0.7 "port I/O (VM backdoor)"                       : insn "in|out"
-suspicious 0.6 "{mnemonic} (descriptor table read, VM check)" : insn "sidt|sgdt|sldt|str|smsw"
-suspicious 0.9 "reads the WoW64 gate pointer (fs:[0xc0])"     : insn "* *fs:[0xc0]*"
-suspicious 0.5 "reads the PEB (module walk / anti-debug)"     : insn "* *fs:[0x30]*" or insn "* *gs:[0x60]*"
+suspicious 1.0 "Heaven's Gate (far transfer to segment 0x33)" : insn "ljmp|lcall|jmp|call 0x33:*" and user
+suspicious 0.6 "far call/jump ({operands})"                   : insn "ljmp|lcall|jmp|call 0x*:*" except "* 0x33:*" and user
+suspicious 0.7 "far return (possible Heaven's Gate exit)"     : insn "retf|lret" and user
+suspicious 0.8 "raw {mnemonic} instruction"                   : insn "sysenter|syscall" and user
+suspicious 0.8 "raw syscall (int {operands})"                 : (insn "int 0x2e" or insn "int 0x80") and user
+suspicious 0.7 "int 0x2d (debugger check)"                    : insn "int 0x2d" and user
+suspicious 0.5 "{mnemonic} executed (debugger trick / exception)" : insn "int3|icebp" and user
+suspicious 0.6 "cpuid (VM/hypervisor check)"                  : insn "cpuid" and user
+suspicious 0.6 "{mnemonic} (timing check)"                    : insn "rdtsc|rdtscp" and user
+suspicious 0.7 "port I/O (VM backdoor)"                       : insn "in|out" and user
+suspicious 0.6 "{mnemonic} (descriptor table read, VM check)" : insn "sidt|sgdt|sldt|str|smsw" and user
+suspicious 0.9 "reads the WoW64 gate pointer (fs:[0xc0])"     : insn "* *fs:[0xc0]*" and user
+suspicious 0.5 "reads the PEB (module walk / anti-debug)"     : (insn "* *fs:[0x30]*" or insn "* *gs:[0x60]*") and user
 
-suspicious 0.8 "computed {mnemonic} {operands} into {export}" : last "call|jmp <reg>" and next export
+suspicious 0.8 "computed {mnemonic} {operands} into {export}" : last "call|jmp <reg>" and next export and user
 suspicious 0.4 "followed by syscall {syscall}"                : next syscall and user
