@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "tools/counter.h"
 
-#define BC_TRACE_FORMAT_VERSION 0x05
+#define BC_TRACE_FORMAT_VERSION 0x06
 
 /* Mimic of DrSyscall's drsys_param_mode_t so it's not exposed to boring */
 typedef enum {
@@ -57,6 +57,23 @@ typedef struct {
     thread_counter_t thread_id;
 } bc_block_trace_legacy_t;
 
+/* Version 5: the thread was recorded in every argument instead of the call, so calls
+   without arguments had none */
+typedef struct {
+    uint16_t def_id;
+    uint8_t gateway;
+    uint8_t mem_count;
+} bc_syscall_trace_v5_t;
+
+/* Versions 2 to 5 */
+typedef struct {
+    uint64_t value;
+    thread_counter_t thread_id;
+    int8_t ordinal;
+    uint8_t size;
+    bc_syscall_arg_mode_t mode;
+} bc_syscall_arg_legacy_t;
+
 typedef struct {
     uint64_t start;
     uint64_t end;
@@ -66,9 +83,10 @@ typedef struct {
 } bc_module_trace_t;
 
 typedef struct {
-    uint16_t def_id;          // refers to an earlier bc_syscall_def_t
-    uint8_t gateway;          // bc_syscall_gateway_t
-    uint8_t mem_count;        // bc_syscall_mem_t records after the args
+    uint16_t def_id;            // refers to an earlier bc_syscall_def_t
+    thread_counter_t thread_id;
+    uint8_t gateway;            // bc_syscall_gateway_t
+    uint8_t mem_count;          // bc_syscall_mem_t records after the args
 } bc_syscall_trace_t;
 
 typedef struct {
@@ -80,7 +98,6 @@ typedef struct {
 
 typedef struct {
     uint64_t value;
-    thread_counter_t thread_id;
     int8_t ordinal;
     uint8_t size;
     bc_syscall_arg_mode_t mode;

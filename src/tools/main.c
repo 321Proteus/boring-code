@@ -161,11 +161,10 @@ void write_syscall_event(void* drcontext, syscall_key_t key, uint32_t sysnum, co
     flush_buf_part(drcontext);
 
     thread_counter_t vid = ((thread_data_t*)drmgr_get_tls_field(drcontext, tls_idx))->virtual_id;
-    for (int i=0;i<args->entries;i++) ((bc_syscall_arg_t*)drvector_get_entry(args, i))->thread_id = vid;
 
     dr_mutex_lock(write_lock);
     bc_syscall_trace_t sct = {
-        get_syscall_def_id(key, sysnum, name), (uint8_t)key.gateway, (uint8_t)mems->entries
+        get_syscall_def_id(key, sysnum, name), vid, (uint8_t)key.gateway, (uint8_t)mems->entries
     };
     dr_write_file(out_file, &header, sizeof(bc_trace_event_header_t));
     dr_write_file(out_file, &sct, sizeof(bc_syscall_trace_t));

@@ -333,33 +333,62 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     };
     std::unordered_map<thread_counter_t, PendingSyscall> pending_calls;
 
-    auto syscall_thread = [&]() -> thread_counter_t {
-        return hdr.version >= 5 ? reinterpret_cast<const bc_syscall_arg_t*>(ptr)->thread_id : 0;
-    };
-
     auto report_progress = [&]() {
         sv.update_job_progress(compressed ? 1000 * (uint64_t)(ptr - buffer.data()) / buffer.size() : prog);
     };
 
-    auto read_syscall = [&](uint32_t& def_id, bc_syscall_gateway_t& gateway, uint8_t& mem_count) {
+    auto read_syscall = [&](uint32_t& def_id, bc_syscall_gateway_t& gateway, uint8_t& mem_count,
+            thread_counter_t& thread, int arg_count) {
         size_t size;
         mem_count = 0;
+        thread = 0;
         if (hdr.version == 2) {
             const uint32_t* v2 = reinterpret_cast<const uint32_t*>(ptr); // sysnum, gateway
             def_id = v2[0];
             gateway = static_cast<bc_syscall_gateway_t>(v2[1]);
             size = 2 * sizeof(uint32_t);
 
-        } else {
+        } else if (hdr.version >= 6) {
             const bc_syscall_trace_t* sct = reinterpret_cast<const bc_syscall_trace_t*>(ptr);
             def_id = sct->def_id;
             gateway = static_cast<bc_syscall_gateway_t>(sct->gateway);
-            if (hdr.version >= 5) mem_count = sct->mem_count; // padding before that
+            mem_count = sct->mem_count;
+            thread = sct->thread_id;
+
             size = sizeof(bc_syscall_trace_t);
+
+        } else {
+            const bc_syscall_trace_v5_t* sct = reinterpret_cast<const bc_syscall_trace_v5_t*>(ptr);
+            def_id = sct->def_id;
+            gateway = static_cast<bc_syscall_gateway_t>(sct->gateway);
+
+            if (hdr.version >= 5) mem_count = sct->mem_count; // padding before that
+            
+            size = sizeof(bc_syscall_trace_v5_t);
+            if (hdr.version >= 5 && arg_count > 0)
+                thread = reinterpret_cast<const bc_syscall_arg_legacy_t*>(ptr + size)->thread_id;
         }
 
         ptr += size;
         prog += size / record_size;
+    };
+
+    struct SyscallArgRecord { uint64_t value; int8_t ordinal; uint8_t size; bc_syscall_arg_mode_t mode; };
+
+    auto read_syscall_arg = [&]() {
+        SyscallArgRecord r;
+        if (hdr.version >= 6) {
+            const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
+            r = { a->value, a->ordinal, a->size, a->mode };
+            ptr += sizeof(bc_syscall_arg_t);
+            prog += sizeof(bc_syscall_arg_t) / record_size;
+        } else {
+            const bc_syscall_arg_legacy_t* a = reinterpret_cast<const bc_syscall_arg_legacy_t*>(ptr);
+            r = { a->value, a->ordinal, a->size, a->mode };
+            ptr += sizeof(bc_syscall_arg_legacy_t);
+            prog += sizeof(bc_syscall_arg_legacy_t) / record_size;
+        }
+        return r;
     };
 
     // Reads the variable-length memory records that follow a syscall's args
@@ -449,29 +478,28 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             }
 
             case EV_SYSCALL_BEGIN: {
-                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count;
-                read_syscall(def_id, gateway, mem_count);
+                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count; thread_counter_t thread;
+                read_syscall(def_id, gateway, mem_count, thread, eh.count);
 
                 if (eh.count == 0) {
+                    pending_calls.erase(thread);    // nothing left over from an unfinished call
                     report_progress();
                     break;
                 }
 
-                PendingSyscall& pending = pending_calls[syscall_thread()];
+                PendingSyscall& pending = pending_calls[thread];
                 pending.args.clear();
                 pending.mems.clear();
 
                 for (int i=0;i<eh.count;i++) {
-                    const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
-                    ptr += sizeof(bc_syscall_arg_t);
-                    prog += sizeof(bc_syscall_arg_t) / record_size;
+                    const SyscallArgRecord a = read_syscall_arg();
 
                     BCSyscallArg sa;
-                    sa.ordinal    = a->ordinal;
-                    sa.value_pre  = a->value;
-                    sa.value_post = a->value;
-                    sa.mode       = a->mode;
-                    sa.size       = a->size;
+                    sa.ordinal    = a.ordinal;
+                    sa.value_pre  = a.value;
+                    sa.value_post = a.value;
+                    sa.mode       = a.mode;
+                    sa.size       = a.size;
 
                     pending.args.push_back(sa);
                 }
@@ -483,12 +511,12 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             }
             
             case EV_SYSCALL_END: {
-                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count;
-                read_syscall(def_id, gateway, mem_count);
+                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count; thread_counter_t thread;
+                read_syscall(def_id, gateway, mem_count, thread, eh.count);
 
                 PendingSyscall pending;
-                if (eh.count) {
-                    auto it = pending_calls.find(syscall_thread());
+                {
+                    auto it = pending_calls.find(thread);
                     if (it != pending_calls.end()) {
                         pending = std::move(it->second);
                         pending_calls.erase(it);
@@ -497,14 +525,12 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 std::vector<BCSyscallArg>& pca = pending.args;
 
                 for (int i=0;i<eh.count;i++) {
-                    const bc_syscall_arg_t* a = reinterpret_cast<const bc_syscall_arg_t*>(ptr);
-                    ptr += sizeof(bc_syscall_arg_t);
-                    prog += sizeof(bc_syscall_arg_t) / record_size;
+                    const SyscallArgRecord a = read_syscall_arg();
 
-                    if (a->ordinal == -1) pca.push_back(BCSyscallArg { 0, a->value, -1, a->size, a->mode });
+                    if (a.ordinal == -1) pca.push_back(BCSyscallArg { 0, a.value, -1, a.size, a.mode });
                     else for (BCSyscallArg& pa : pca) {
-                        if (a->ordinal == pa.ordinal) {
-                            pa.value_post = a->value;
+                        if (a.ordinal == pa.ordinal) {
+                            pa.value_post = a.value;
                             break;
                         }
                     }
@@ -567,7 +593,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 ptr += sizeof(info);
                 prog += sizeof(info) / record_size;
 
-                raw_data.push_object(db.store.insert_exception(info).id);
+                raw_data.push_back(db.store.insert_exception(info).id);
 
                 report_progress();
                 break;
