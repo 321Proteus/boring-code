@@ -114,6 +114,17 @@ public:
         project = BCProject::create(path, trace_name, *database, own_rules, module_files);
     }
 
+    void take(Session&& loaded) {
+        database = std::move(loaded.database);
+        provider_registry = std::move(loaded.provider_registry);
+        featured = std::move(loaded.featured);
+        project = std::move(loaded.project);
+        module_files = std::move(loaded.module_files);
+        own_rules = std::move(loaded.own_rules);
+        trace_name = std::move(loaded.trace_name);
+        checksum = loaded.checksum;
+    }
+
     // False if the name is empty or already taken
     bool rename(BCObjectId id, const std::string& name) {
         if (!database->rename_by_user(id, name)) return false;

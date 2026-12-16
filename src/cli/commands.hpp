@@ -297,6 +297,33 @@ private:
     const bool remove;
 };
 
+class ThreadsCommand : public Command {
+public:
+
+    int exec(const CommandArgs& args, Session& sess) override {
+        BCDatabase* db = sess.database.get();
+        if (!db) {
+            std::cerr << "No database loaded!" << std::endl;
+            return 0x3;
+        }
+
+        const BCTrace& trace = db->trace;
+        for (size_t k = 0; k < trace.threads.size(); k++)
+            std::cout << "thread " << trace.threads[k].thread << "\tfrom step " << trace.threads[k].begin
+                << "\t" << trace.span_end(k) - trace.threads[k].begin << " steps\tstarts at "
+                << db->store.get(get_id(trace.steps[trace.threads[k].begin]))->name << '\n';
+
+        return 0x0;
+    }
+
+    std::any output() const override {
+        return NULL;
+    }
+
+    const std::string helpText = "List the threads of the trace";
+
+};
+
 class ClearCommand : public Command {
 public:
 
@@ -339,6 +366,9 @@ public:
                     break;
                 } else {
                     BCTraceStep step = db->trace.steps[offset];
+                    const BCThreadSpan& span = db->trace.threads[db->trace.span_of(offset)];
+                    if (db->trace.threads.size() > 1 && offset == span.begin)
+                        std::cout << "--- thread " << span.thread << '\n';
                     std::visit(Overload {
                         [&](BCObjectId id) {
                             std::cout << offset << '\t' << db->store.get(id)->name << '\n';
@@ -392,7 +422,8 @@ const std::map<std::string, std::shared_ptr<Command>> commands = {
     { "clear", std::make_shared<ClearCommand>() },
     { "block", std::make_shared<BlockDetailsCommand>() },
     { "address", std::make_shared<AddressCommand>() },
-    { "trace", std::make_shared<TraceCommand>() }
+    { "trace", std::make_shared<TraceCommand>() },
+    { "threads", std::make_shared<ThreadsCommand>() }
     // { "help", std::make_shared<HelpCommand>() }
 };
 

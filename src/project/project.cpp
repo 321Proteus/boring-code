@@ -10,7 +10,7 @@
 
 namespace {
 
-constexpr int SCHEMA_VERSION = 1;
+constexpr int SCHEMA_VERSION = 2;
 
 const char* SCHEMA = R"sql(
     CREATE TABLE meta (key TEXT PRIMARY KEY, value);
@@ -20,7 +20,7 @@ const char* SCHEMA = R"sql(
     CREATE TABLE syscalls (id INTEGER PRIMARY KEY, def_id INTEGER, gateway INTEGER, args BLOB, mems BLOB);
     CREATE TABLE exceptions (id INTEGER PRIMARY KEY, info BLOB);
     CREATE TABLE objects (type INTEGER, id INTEGER, address INTEGER, members BLOB, PRIMARY KEY (type, id));
-    CREATE TABLE traces (id INTEGER PRIMARY KEY, name TEXT, steps BLOB);
+    CREATE TABLE traces (id INTEGER PRIMARY KEY, name TEXT, steps BLOB, threads BLOB);
     CREATE TABLE names (object INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE comments (module INTEGER, offset INTEGER, text TEXT, PRIMARY KEY (module, offset));
 )sql";
@@ -323,8 +323,13 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
             put(steps, get_id(step).raw);
             put(steps, loop ? loop->iterations : (uint32_t)0);    // 0: not a loop instance
         }
-        Statement insert(db_, "INSERT INTO traces (name, steps) VALUES (?, ?)");
-        insert.bind(trace_name).bind(pack(steps)).run();
+        std::vector<uint8_t> threads;
+        for (const BCThreadSpan& span : db.trace.threads) {
+            put(threads, (uint32_t)span.thread);
+            put(threads, (uint64_t)span.begin);
+        }
+        Statement insert(db_, "INSERT INTO traces (name, steps, threads) VALUES (?, ?, ?)");
+        insert.bind(trace_name).bind(pack(steps)).bind(threads).run();
     }
 
     for (const auto& [id, name] : db.user_names) set_name(id, name);
@@ -476,7 +481,7 @@ BCProjectData BCProject::load(BCStatusViewModel& sv) const {
 
     sv.setup_job("Loading the trace", 1);
     {
-        Statement rows(db_, "SELECT steps FROM traces ORDER BY id LIMIT 1");
+        Statement rows(db_, "SELECT steps, threads FROM traces ORDER BY id LIMIT 1");
         if (!rows.step()) throw std::runtime_error("The project holds no trace");
 
         const std::vector<uint8_t> bytes = unpack(rows.blob(0));
@@ -489,6 +494,15 @@ BCProjectData BCProject::load(BCStatusViewModel& sv) const {
             if (iterations) trace.push_loop(id, iterations);
             else trace.push_object(id);
         }
+        const std::vector<uint8_t> spans = rows.blob(1);
+        for (Reader r { spans }; !r.done();) {
+            const uint32_t thread = r.get<uint32_t>();
+            const uint64_t begin = r.get<uint64_t>();
+            const bool in_order = trace.threads.empty() ? begin == 0 : begin > trace.threads.back().begin;
+            if (!in_order || begin >= trace.size()) throw std::runtime_error("The project file is corrupted (bad threads)");
+            trace.threads.push_back({ (thread_counter_t)thread, (size_t)begin });
+        }
+        if (trace.threads.empty() && trace.size()) throw std::runtime_error("The project file is corrupted (no threads)");
         db.apply_trace(std::move(trace));
     }
 

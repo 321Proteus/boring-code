@@ -8,6 +8,7 @@
 #include "project/session.hpp"
 #include "analysis/simplify/simplifier.hpp"
 #include <QCheckBox>
+#include <QComboBox>
 #include <QListWidgetItem>
 #include <QMainWindow>
 #include <memory>
@@ -32,6 +33,7 @@ private:
     void updateCodeView();
     void startSimplifying();
     void setupMenu();
+    void detachViews();
     void saveProject();
     void openFile(const QString& path);
     void commentOn(QListWidgetItem* item);
@@ -53,6 +55,7 @@ private:
     Ui::MainWindow *ui;
     Session& session;
     QThread* worker_thread = nullptr;
+    bool loading = false;
     BCWorker* worker = nullptr;
     std::unique_ptr<QtViewModel> view;
 
@@ -69,5 +72,6 @@ private:
     QThread* simplify_thread = nullptr;
     bool selection_changed = false;
     QAction* save_action = nullptr;
+    QComboBox* thread_box = nullptr;        // jumps to where a thread starts
 };
 #endif // MAINWINDOW_H

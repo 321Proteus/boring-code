@@ -1,4 +1,5 @@
 #include "loader/loader.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cctype>
 #include <cstdint>
@@ -83,9 +84,17 @@ BCTrace inflate(const BCDatabase& db, const BCTrace& flat, const BCTrace& src, B
 
 
 // Glues objects that always follow each other into blocks. The list is taken over, to free it on return
-BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, BCStatusViewModel& sv) {
+BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, const std::vector<BCThreadSpan>& threads,
+        BCStatusViewModel& sv) {
 
-    map_successors(db, flat, sv);
+    map_successors(db, flat, threads, sv);
+
+    std::unordered_set<BCObjectId> first_steps, last_steps;
+    for (size_t k=0;k<threads.size();k++) {
+        const size_t end = k + 1 < threads.size() ? threads[k+1].begin : flat.size();
+        first_steps.insert(flat[threads[k].begin]);
+        last_steps.insert(flat[end - 1]);
+    }
 
     sv.setup_job("Scanning for constant successors", db.next_map.size());
     uint64_t cs_progress = 0;
@@ -94,7 +103,8 @@ BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, BCStatusViewM
     for (auto const& [src, targets] : db.next_map) {
         if (targets.size() == 1) {
             BCObjectId dst = targets.begin()->first;
-            if (src == dst) continue;
+            if (src == dst || last_steps.count(src) || first_steps.count(dst)) continue;
+            
             if (db.prev_map[dst].size() == 1) {
                 BCAddr src_bbl = db.store.get(src)->primary_addr();
                 BCAddr dst_bbl = db.store.get(dst)->primary_addr();
@@ -144,8 +154,11 @@ BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, BCStatusViewM
     BCTrace trace;
     trace.steps.reserve(flat.size());   // only the pages that get written take up memory
     
+    size_t span = 0;
     for (size_t i=0;i<flat.size();) {
         BCObjectId curr = flat[i];
+        if (span < threads.size() && i == threads[span].begin)
+            trace.threads.push_back({ threads[span++].thread, trace.size() });
 
         if (glue.count(curr)) {
             BCBlock* block = db.store.get_block(blk_starts[curr]);
@@ -180,36 +193,42 @@ BCTrace deloop(BCDatabase& db, BCTrace t, BCStatusViewModel& sv) {
         int instances_found = 0;
         const BCObjectId* data = flat.data();
         uint64_t next_report = 0;
-        
-        while (i < n) {
-            if (i + 2*s <= n &&
-                memcmp(data + i, data + i+s, s * sizeof(BCObjectId)) == 0) {
-                int is = i;
-                int ic = 1;
-                while (i + (ic+1)*s <= n &&
-                    memcmp(data+is, data + i + ic*s, s * sizeof(BCObjectId)) == 0) ic++;
-                instances_found++;
-                total_its += (ic - 1);
-                if (ic >= MIN_LOOP_THRESHOLD) {
-                    auto res = db.store.insert_loop("", data+is, data+is+s);
-                    stage.push_loop(res.id, ic);
-                    if (res.created) {
-                        loop_id++;
-                        loops_found++;
+
+        // A loop does not reach from one thread into the next
+        for (size_t span = 0; span < t.threads.size(); span++) {
+            stage.threads.push_back({ t.threads[span].thread, stage.size() });
+            const int end = (int)t.span_end(span);
+
+            while (i < end) {
+                if (i + 2*s <= end &&
+                    memcmp(data + i, data + i+s, s * sizeof(BCObjectId)) == 0) {
+                    int is = i;
+                    int ic = 1;
+                    while (i + (ic+1)*s <= end &&
+                        memcmp(data+is, data + i + ic*s, s * sizeof(BCObjectId)) == 0) ic++;
+                    instances_found++;
+                    total_its += (ic - 1);
+                    if (ic >= MIN_LOOP_THRESHOLD) {
+                        auto res = db.store.insert_loop("", data+is, data+is+s);
+                        stage.push_loop(res.id, ic);
+                        if (res.created) {
+                            loop_id++;
+                            loops_found++;
+                        }
+                    } else {
+                        for (int iter=0;iter<ic;iter++) { 
+                            for (int j=0;j<s;j++) stage.steps.push_back(data[is+j]);
+                        }
                     }
+                    i += ic * s;
                 } else {
-                    for (int iter=0;iter<ic;iter++) { 
-                        for (int j=0;j<s;j++) stage.steps.push_back(data[is+j]);
-                    }
+                    stage.push_object(data[i]);
+                    i++;
                 }
-                i += ic * s;
-            } else {
-                stage.push_object(data[i]);
-                i++;
-            }
-            if ((uint64_t)i >= next_report) {
-                sv.update_job_progress((s - 1) * 100 + 100ull * i / n);
-                next_report = i + n / 100 + 1;
+                if ((uint64_t)i >= next_report) {
+                    sv.update_job_progress((s - 1) * 100 + 100ull * i / n);
+                    next_report = i + n / 100 + 1;
+                }
             }
         }
         std::vector<BCObjectId>().swap(flat);
@@ -423,6 +442,43 @@ private:
 
 }
 
+// Puts the steps of each thread together, threads in the order they appear in
+static void group_by_thread(std::vector<BCObjectId>& steps,
+        const std::vector<std::pair<thread_counter_t, size_t>>& runs, std::vector<BCThreadSpan>& threads) {
+
+    std::unordered_map<thread_counter_t, size_t> index;
+    std::vector<size_t> lengths;
+    std::vector<thread_counter_t> ids;
+
+    for (const auto& [thread, length] : runs) {
+        auto [it, fresh] = index.insert({ thread, ids.size() });
+        if (fresh) {
+            ids.push_back(thread);
+            lengths.push_back(0);
+        }
+        lengths[it->second] += length;
+    }
+
+    std::vector<size_t> at(ids.size());
+    for (size_t k = 0, begin = 0; k < ids.size(); begin += lengths[k++]) {
+        threads.push_back({ ids[k], begin });
+        at[k] = begin;
+    }
+
+    if (ids.size() < 2) return;
+
+    std::vector<BCObjectId> grouped(steps.size());
+    size_t from = 0;
+    for (const auto& [thread, length] : runs) {
+        size_t& to = at[index[thread]];
+        std::copy(steps.begin() + from, steps.begin() + from + length, grouped.begin() + to);
+        from += length;
+        to += length;
+    }
+
+    steps.swap(grouped);
+}
+
 BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
     std::vector<BCObjectId> raw_data;
@@ -466,15 +522,25 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     };
     std::unordered_map<thread_counter_t, PendingSyscall> pending_calls;
 
+    std::vector<std::pair<thread_counter_t, size_t>> runs;
+    thread_counter_t bbl_thread = 0;
+    auto add_step = [&](BCObjectId id, thread_counter_t thread) {
+        raw_data.push_back(id);
+        if (runs.empty() || runs.back().first != thread) runs.push_back({ thread, 0 });
+        runs.back().second++;
+    };
+
     auto report_progress = [&]() {
         sv.update_job_progress(compressed ? 1000 * (uint64_t)(ptr - buffer.data()) / buffer.size() : prog);
     };
 
     auto read_syscall = [&](uint32_t& def_id, bc_syscall_gateway_t& gateway, uint8_t& mem_count,
-            thread_counter_t& thread, int arg_count) {
+            thread_counter_t& thread, bool& known_thread, int arg_count) {
         size_t size;
         mem_count = 0;
         thread = 0;
+
+        known_thread = hdr.version >= 6 || (hdr.version == 5 && arg_count > 0);
         if (hdr.version == 2) {
             const uint32_t* v2 = reinterpret_cast<const uint32_t*>(ptr); // sysnum, gateway
             def_id = v2[0];
@@ -562,7 +628,10 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             case EV_BBL: {
                 if (eh.count && eh.count != hdr.chunk_size) printf("[BBL] x%d (partial flush)\n\n", eh.count);
                 else full_chunks++;
-                if (hdr.version >= 4) ptr += sizeof(thread_counter_t);
+                if (hdr.version >= 4) {
+                    memcpy(&bbl_thread, ptr, sizeof(bbl_thread));
+                    ptr += sizeof(thread_counter_t);
+                }
 
                 const char* records = ptr;
                 if (compressed) {
@@ -598,8 +667,10 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                     //     printf("0x%8tX: Freaky addr %16zX\n", ptr-buffer.data(), addr);
                     //     enrique = true;
                     // }
+                    if (hdr.version < 4) bbl_thread = reinterpret_cast<const bc_block_trace_legacy_t*>(records)->thread_id;
+
                     BCInsertionResult r = db.store.insert_basic_block("", addr);
-                    raw_data.push_back(r.id);
+                    add_step(r.id, bbl_thread);
                     records += record_size;
 
                     if (!compressed) sv.update_job_progress(prog++);
@@ -611,8 +682,8 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             }
 
             case EV_SYSCALL_BEGIN: {
-                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count; thread_counter_t thread;
-                read_syscall(def_id, gateway, mem_count, thread, eh.count);
+                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count; thread_counter_t thread; bool known_thread;
+                read_syscall(def_id, gateway, mem_count, thread, known_thread, eh.count);
 
                 if (eh.count == 0) {
                     pending_calls.erase(thread);    // nothing left over from an unfinished call
@@ -644,8 +715,8 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
             }
             
             case EV_SYSCALL_END: {
-                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count; thread_counter_t thread;
-                read_syscall(def_id, gateway, mem_count, thread, eh.count);
+                uint32_t def_id; bc_syscall_gateway_t gateway; uint8_t mem_count; thread_counter_t thread; bool known_thread;
+                read_syscall(def_id, gateway, mem_count, thread, known_thread, eh.count);
 
                 PendingSyscall pending;
                 {
@@ -679,7 +750,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 // printf("After syscall insert: modules_.size()=%zu first_module_start=0x%lx\n",
                     // db.store.modules().size(),
                     // db.store.modules().empty() ? 0 : db.store.modules()[0]->start);
-                raw_data.push_back(r.id);
+                add_step(r.id, known_thread ? thread : bbl_thread);
 
                 report_progress();
                 break;
@@ -728,7 +799,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 ptr += sizeof(info);
                 prog += sizeof(info) / record_size;
 
-                raw_data.push_back(db.store.insert_exception(info).id);
+                add_step(db.store.insert_exception(info).id, info.thread_id);
 
                 report_progress();
                 break;
@@ -756,8 +827,12 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     printf("Architecture: %s \nHash: %X \n", (hdr.arch ? "x64" : "x86"), db.crc_hash);
     printf("Loaded %zu basic blocks and %zu trace steps\n", db.store.basic_blocks().size(), raw_data.size());
 
+    std::vector<BCThreadSpan> threads;
+    group_by_thread(raw_data, runs, threads);
+    printf("Threads: %zu\n", threads.size());
+
     // Each stage takes over the previous one's trace, so that only one copy stays in memory
-    BCTrace t1 = build_chains(db, std::move(raw_data), sv);
+    BCTrace t1 = build_chains(db, std::move(raw_data), threads, sv);
     BCTrace t2 = deloop(db, std::move(t1), sv);
     // BCTrace t3 = inflate(db, build_chains(db, flatten(t2, false), sv), t2, sv);
 

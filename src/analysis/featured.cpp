@@ -164,19 +164,25 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
     std::unordered_map<BCObjectId, Gaps> gaps;
     gaps.reserve(candidates.size());
 
+    size_t span = 0, span_begin = 0;
     for (size_t i = 0; i < db.trace.steps.size(); i++) {
+        if (span < db.trace.threads.size() && i == db.trace.threads[span].begin) span_begin = db.trace.threads[span++].begin;
+        
         BCObjectId id = get_id(db.trace.steps[i]);
         Gaps& g = gaps[id];
-        if (g.last != 0) {
+
+        if (g.last > span_begin) {      // seen before in this thread
             double d = (double)(i + 1 - g.last);
             g.n++;
             double delta = d - g.m;
             g.m += delta / g.n;
             g.m2 += delta * (d - g.m);
         }
+
         g.last = (uint32_t)(i + 1);
         if ((i & 0xFFFF) == 0) sv.update_job_progress(i);
     }
+    
     sv.update_job_progress(db.trace.steps.size());
 
     std::vector<uint64_t> weights;

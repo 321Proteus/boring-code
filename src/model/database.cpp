@@ -254,13 +254,19 @@ void BCObjectStore::rename(BCObjectId id, const std::string& new_name) {
     obj->name = new_name;
 }
 
-void map_successors(BCDatabase& db, const std::vector<BCObjectId>& t, BCStatusViewModel& sv) {
+void map_successors(BCDatabase& db, const std::vector<BCObjectId>& t, const std::vector<BCThreadSpan>& threads,
+        BCStatusViewModel& sv) {
     sv.setup_job("Mapping successors", t.size());
 
     db.next_map.clear();
     db.prev_map.clear();
 
-    for (size_t i=0;i<t.size()-1;i++) {
+    size_t span = 1;
+    for (size_t i=0;i+1<t.size();i++) {
+        if (span < threads.size() && i + 1 == threads[span].begin) {
+            span++;
+            continue;
+        }
         db.next_map[t[i]][t[i+1]]++;
         db.prev_map[t[i+1]][t[i]]++;
         sv.update_job_progress(i);
@@ -271,7 +277,7 @@ void map_successors(BCDatabase& db, const std::vector<BCObjectId>& t, BCStatusVi
 
 void BCDatabase::apply_prevs_nexts(BCStatusViewModel& sv) {
 
-    map_successors(*this, flatten(this->trace, false), sv);
+    map_successors(*this, flatten(this->trace, false), this->trace.threads, sv);
 
     for (auto& obj : store.blocks()) {
         obj->prevs.clear();

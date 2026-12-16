@@ -32,7 +32,7 @@ public:
 
     int columnCount(const QModelIndex& parent = QModelIndex()) const override {
         if (parent.isValid()) return 0;
-        return 3;
+        return COLUMNS;
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
@@ -40,10 +40,11 @@ public:
         if (role != Qt::DisplayRole) return {};
         if (orientation == Qt::Horizontal) {
             switch (section) {
-                case 0: return "Name";      break;
-                case 1: return "Module";    break;
-                case 2: return "Segment";   break;
-                default: return {};         break;
+                case 0: return "Name";
+                case 1: return "Module";
+                case 2: return "Segment";
+                case THREAD_COLUMN: return "Thread";
+                default: return {};
             }
         }
 
@@ -63,6 +64,7 @@ public:
             if (role == Qt::DisplayRole) {
                 if (index.column() == 0) return QString("... (+%1)").arg(rows[index.row()].count);
                 if (index.column() == 1) return summary(index.row());
+                if (index.column() == THREAD_COLUMN) return thread_of(step_of(index.row()));
                 return {};
             }
             if (role == Qt::ForegroundRole) return QBrush(QColor(130, 130, 130));
@@ -77,7 +79,14 @@ public:
         const BCModule* mod = db->store.get_module_for_obj(*obj);
 
         if (role == Qt::DisplayRole) {
-            if (index.column() == 0) return QString::fromStdString(obj->name);
+            if (index.column() == 0) {
+                
+                const QString name = QString::fromStdString(obj->name);
+                if (const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&e))
+                    return QString("%1 (x%2)").arg(name).arg(loop->iterations);
+                return name;
+            }
+
             else if (index.column() == 1) {
                 if (id.type() == BCObjectType::Syscall) {
                     return "SYSCALL";
@@ -89,6 +98,7 @@ public:
                 else return QString("%1/%2/%3").arg(id.index()).arg((uint8_t)id.type()).arg(mod == nullptr ? "NULL" : mod->name);
             }
             else if (index.column() == 2) return segment(*obj);
+            else if (index.column() == THREAD_COLUMN) return thread_of(step_of(index.row()));
         }
         if (id.type() == BCObjectType::Exception) {
             if (role == Qt::BackgroundRole) return QBrush(QColor(185, 40, 40));
@@ -174,7 +184,14 @@ public:
         return found;
     }
 
+    static constexpr int THREAD_COLUMN = 3;
+    static constexpr int COLUMNS = 4;
+
 private:
+    int thread_of(uint64_t step) const {
+        return db->trace.threads[db->trace.span_of(step)].thread;
+    }
+
     struct Row {
         uint64_t step;      // first trace step
         uint32_t count;     // 1 for an ordinary row
@@ -236,7 +253,12 @@ private:
             run = 0;
         };
 
+        size_t span = 1;
         for (uint64_t i = 0; i < steps.size(); i++) {
+            if (span < db->trace.threads.size() && i == db->trace.threads[span].begin) {
+                close_run();
+                span++;
+            }
             if (is_library(get_id(steps[i]))) {
                 if (!run) run_start = i;
                 run++;

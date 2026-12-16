@@ -6,12 +6,13 @@
 #include <QObject>
 #include <atomic>
 #include <iostream>
+#include <memory>
 
 class BCWorker : public QObject {
     Q_OBJECT
 public:
-    BCWorker(Session& sess, QString path, QtStatusProxy* proxy)
-        : session(sess), path(std::move(path)), proxy(proxy) {};
+    BCWorker(std::shared_ptr<Session> sess, QString path, QtStatusProxy* proxy)
+        : session(std::move(sess)), path(std::move(path)), proxy(proxy) {};
 
 signals:
     void finished();
@@ -23,8 +24,8 @@ public slots:
         std::cout << "Started loading " << path.toStdString() << std::endl;
         try {
             const std::string file = path.toStdString();
-            if (detect_type(file) == BCFileType::BCPROJECT) session.open_project(file, proxy);
-            else session.load_trace(file, proxy);
+            if (detect_type(file) == BCFileType::BCPROJECT) session->open_project(file, proxy);
+            else session->load_trace(file, proxy);
 
         } catch (const std::exception& e) {
             proxy->show_error(e.what());
@@ -38,7 +39,7 @@ public slots:
     void request_cancel() { cancelled = true; }
 
 private:
-    Session& session;
+    std::shared_ptr<Session> session;
     QString path;
     QtStatusProxy* proxy;
     std::atomic<bool> cancelled = false;

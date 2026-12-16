@@ -159,4 +159,5 @@ public:
 
 };
 
-void map_successors(BCDatabase& db, const std::vector<BCObjectId>& t, BCStatusViewModel& sv);
+void map_successors(BCDatabase& db, const std::vector<BCObjectId>& t, const std::vector<BCThreadSpan>& threads,
+    BCStatusViewModel& sv);

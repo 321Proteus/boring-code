@@ -105,6 +105,21 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     libraries_box->setToolTip("Replace system library code in the trace with \"... (+N)\" rows");
     toggles->addWidget(libraries_box);
     toggles->addStretch();
+
+    thread_box = new QComboBox(this);
+    thread_box->setToolTip("Go to the first step of a thread");
+    thread_box->hide();
+    toggles->addWidget(thread_box);
+
+    connect(thread_box, &QComboBox::activated, this, [this](int index) {
+        auto* model = qobject_cast<TraceModel*>(ui->TraceView->model());
+        if (!model) return;
+        const int row = model->rowForStep(thread_box->itemData(index).toULongLong());
+        ui->tabWidget->setCurrentIndex(0);
+        ui->TraceView->selectRow(row);
+        ui->TraceView->scrollTo(model->index(row, 0), QAbstractItemView::PositionAtTop);
+    });
+    
     ui->leftLayout->insertLayout(0, toggles);
     
     connect(simplify_box, &QCheckBox::toggled, flags_box, &QWidget::setEnabled);
@@ -279,6 +294,12 @@ void MainWindow::updateCodeView() {
     selection = {};
     simplified.reset();
     if (rows.isEmpty() || !prov_reg) return;
+
+    if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) {
+        const QVariant first = model->index(rows.first().row(), TraceModel::THREAD_COLUMN).data();
+        if (first != model->index(rows.last().row(), TraceModel::THREAD_COLUMN).data())
+            selection.notes << "The selection spans threads, which did not run one after the other";
+    }
 
     for (const QModelIndex& index : rows) {
 
@@ -456,11 +477,11 @@ void MainWindow::toggleDetails(QListWidgetItem* item) {
 
 
 void MainWindow::loadTraceAsync(QString path) {
-    if (worker_thread) {
-        // worker->request_cancel();
-        // worker_thread->quit();
-        // worker_thread->wait();
+    if (loading) {
+        session.status_view->show_error("Another file is still loading");
+        return;
     }
+    loading = true;
     QtStatusProxy* proxy = new QtStatusProxy();
     QElapsedTimer timer;
     timer.start();
@@ -478,12 +499,12 @@ void MainWindow::loadTraceAsync(QString path) {
             view->show_error(message.toStdString());
         });
 
-    // The session is being replaced while the worker runs
-    save_action->setEnabled(false);
+    // The views keep reading the current session, so the new file is loaded beside it
+    auto loaded = std::make_shared<Session>();
 
     worker_thread = new QThread;
     worker_thread->setStackSize(64 * 1024 * 1024);      // rules may run the simplifier here
-    worker = new BCWorker(session, path, proxy);
+    worker = new BCWorker(loaded, path, proxy);
     worker->moveToThread(worker_thread);
 
     connect(worker_thread, &QThread::started,
@@ -494,16 +515,21 @@ void MainWindow::loadTraceAsync(QString path) {
         worker_thread, [this]() {
             ui->ProgressBar->setValue(0);
             ui->ProgressText->setText("Idle");
-            save_action->setEnabled(session.database != nullptr);
+            loading = false;
             worker_thread->quit();
         });
 
     connect(worker, &BCWorker::finished,
-        worker_thread, [this, timer, path]() {
+        worker_thread, [this, timer, path, loaded]() {
 
             std::cout << "Worker thread quit peacefully after " << timer.elapsed() << " miliseconds" << std::endl;
             ui->ProgressBar->setValue(0);
             ui->ProgressText->setText("Idle");
+            loading = false;
+
+            // Nothing may repaint between these two, and the events are not processed until we return
+            detachViews();
+            session.take(std::move(*loaded));
 
             session.trace_view->show_trace(session.database.get());
             if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) {
@@ -523,6 +549,14 @@ void MainWindow::loadTraceAsync(QString path) {
                 if (libraries_box->isChecked()) model->setHideLibraries(true);
             }
             
+            const BCTrace& trace = session.database->trace;
+            const bool threaded = trace.threads.size() > 1;
+            thread_box->clear();
+            for (size_t k = 0; k < trace.threads.size(); k++)
+                thread_box->addItem(QString("Thread %1 (%2 steps)").arg(trace.threads[k].thread)
+                    .arg(trace.span_end(k) - trace.threads[k].begin), (qulonglong)trace.threads[k].begin);
+            thread_box->setVisible(threaded);
+            ui->TraceView->setColumnHidden(TraceModel::THREAD_COLUMN, !threaded);
             save_action->setEnabled(true);
             setWindowTitle(session.project ? "BoringCode - " + QFileInfo(path).fileName() : QString("BoringCode"));
             featured_panel->setEntries(*session.database, session.featured);
@@ -542,6 +576,20 @@ void MainWindow::loadTraceAsync(QString path) {
         worker_thread, &QObject::deleteLater);
 
     worker_thread->start();
+}
+
+// Drops what refers to the loaded database, before it is replaced
+void MainWindow::detachViews() {
+    QAbstractItemModel* model = ui->TraceView->model();
+    QItemSelectionModel* selected_rows = ui->TraceView->selectionModel();
+    ui->TraceView->setModel(nullptr);
+    delete selected_rows;
+    delete model;
+
+    ui->CodeView->clear();
+    ui->DetailsView->clear();
+    selection = {};
+    simplified.reset();
 }
 
 void MainWindow::jumpToObject(quint64 rawId) {
