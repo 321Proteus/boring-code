@@ -1,5 +1,6 @@
 #include "loader.hpp"
 #include <cassert>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -292,6 +293,190 @@ BCTrace deloop(BCDatabase& db, BCTrace t, BCStatusViewModel& sv) {
     return t;
 }
 
+namespace {
+
+// A program can map a system library from disk itself, bypassing the loader (and any hooks
+// in the copy that is already loaded): NtOpenSection on \KnownDlls\ntdll.dll, then
+// NtMapViewOfSection on Windows. open then mmap at offset 0 on Linux and Mac
+class MappedImageTracker {
+public:
+    // far from the ones the tracer hands out
+    static constexpr uint32_t FIRST_ID = 0x10000;
+
+    void observe(BCObjectStore& store, const std::string& call,
+            const std::vector<BCSyscallArg>& args, const std::vector<BCSyscallMem>& mems) {
+
+        switch (str_cth(call.c_str())) {
+            STRCASE("NtOpenSection"):
+            STRCASE("NtOpenFile"):
+            STRCASE("NtCreateFile"):
+                remember(out_value(mems, 0), path_in(mems));
+                break;
+
+            STRCASE("NtCreateSection"): {
+                auto file = paths.find(arg_value(args, 6));
+                if (file != paths.end()) remember(out_value(mems, 0), file->second);
+                break;
+            }
+
+            STRCASE("NtClose"):
+            STRCASE("close"):
+                paths.erase(arg_value(args, 0));
+                break;
+
+            STRCASE("NtMapViewOfSection"):
+                map_view(store, args, mems);
+                break;
+
+            STRCASE("open"):
+            STRCASE("openat"):
+            STRCASE("openat2"):
+            STRCASE("creat"):
+                if (!failed(args)) remember(result(args), path_in(mems));
+                break;
+
+            STRCASE("dup"):
+            STRCASE("dup2"):
+            STRCASE("dup3"): {
+                auto file = paths.find(arg_value(args, 0));
+                if (file == paths.end() || failed(args)) break;
+                // dup returns the new descriptor, dup2/dup3 take it as the second argument
+                const bool has_target = call != "dup";
+                remember(has_target ? arg_value(args, 1) : result(args), file->second);
+                break;
+            }
+
+            STRCASE("mmap"):
+            STRCASE("mmap2"):
+                map_file(store, args);
+                break;
+            }
+    }
+
+private:
+    std::unordered_map<uint64_t, std::string> paths;    // handle -> NT path
+    uint32_t next_id = FIRST_ID;
+
+    void remember(uint64_t handle, const std::string& path) {
+        if (handle && !path.empty()) paths[handle] = path;
+    }
+
+    static uint64_t result(const std::vector<BCSyscallArg>& args) {
+        for (const BCSyscallArg& a : args) if (a.ordinal == -1) return a.value_post;
+        return 0;
+    }
+
+    // Linux reports errors as -errno in the return value
+    static bool failed(const std::vector<BCSyscallArg>& args) {
+        const uint64_t r = result(args);
+        return r >= (uint64_t)-4096 || (r >= 0xFFFFF000ull && r <= 0xFFFFFFFFull);
+    }
+
+    static uint64_t arg_value(const std::vector<BCSyscallArg>& args, int ordinal) {
+        for (const BCSyscallArg& a : args) if (a.ordinal == ordinal) return a.value_pre;
+        return 0;
+    }
+
+    // What the kernel wrote through an argument (a handle, a base address or a size)
+    static uint64_t out_value(const std::vector<BCSyscallMem>& mems, int ordinal) {
+        for (const BCSyscallMem& m : mems) {
+            if (m.pre || m.ordinal != ordinal || m.data.empty() || m.data.size() > 8) continue;
+            
+            uint64_t value = 0;
+            for (size_t i = m.data.size(); i-- > 0;) value = (value << 8) | m.data[i];
+            return value;
+        }
+
+        return 0;
+    }
+
+    static std::string path_in(const std::vector<BCSyscallMem>& mems) {
+        for (const BCSyscallMem& m : mems) {
+            if (!m.pre) continue;
+
+            if (m.type == BC_MEM_STRING) {
+                std::string narrow(m.data.begin(), m.data.end());
+                narrow.resize(strnlen(narrow.c_str(), narrow.size()));
+                return narrow;
+            }
+
+            if (m.type != BC_MEM_WSTRING) continue;
+
+            std::string path;
+            for (size_t i = 0; i + 1 < m.data.size(); i += 2) {
+                const uint16_t c = (uint16_t)(m.data[i] | (m.data[i + 1] << 8));
+                if (!c) break;
+
+                path += c < 0x80 ? (char)c : '?';
+            }
+
+            return path;
+        }
+
+        return {};
+    }
+
+    static std::string lower(std::string s) {
+        for (char& c : s) c = (char)std::tolower((unsigned char)c);
+        return s;
+    }
+
+    void map_view(BCObjectStore& store, const std::vector<BCSyscallArg>& args, const std::vector<BCSyscallMem>& mems) {
+
+        if ((arg_value(args, 1) & 0xFFFFFFFFull) != 0xFFFFFFFFull) return;
+
+        for (const BCSyscallArg& a : args) {
+            if (a.ordinal == -1 && (int32_t)a.value_post < 0) return;
+        }
+
+        auto section = paths.find(arg_value(args, 0));
+        const uint64_t base = out_value(mems, 2);
+        const uint64_t size = out_value(mems, 6);
+        if (section == paths.end() || !base || !size) return;
+
+        adopt(store, section->second, base, size);
+    }
+
+    // mmap(addr, length, prot, flags, fd, offset)
+    void map_file(BCObjectStore& store, const std::vector<BCSyscallArg>& args) {
+
+        if (failed(args) || arg_value(args, 5) != 0) return;
+
+        auto file = paths.find(arg_value(args, 4) & 0xFFFFFFFFull);
+        const uint64_t base = result(args);
+        const uint64_t size = arg_value(args, 1);
+        if (file == paths.end() || !base || !size) return;
+
+        adopt(store, file->second, base, size);
+    }
+
+    // Registers [base, base + size) as a second copy of the module the path names
+    void adopt(BCObjectStore& store, const std::string& path, uint64_t base, uint64_t size) {
+
+        const size_t slash = path.find_last_of("\\/");
+        const std::string name = lower(slash == std::string::npos ? path : path.substr(slash + 1));
+
+        const BCModule* twin = nullptr;
+        for (const auto& m : store.modules()) {
+            if (m->start == base || lower(m->name) != name) continue;
+
+            const bool same_size = ((m->end - m->start + 0xFFF) & ~0xFFFull) == ((size + 0xFFF) & ~0xFFFull);
+            if (!twin || same_size) twin = m.get();
+            if (same_size) break;
+        }
+
+        if (!twin) return;
+
+        if (store.get_module_by_addr(base) || store.get_module_by_addr(base + size - 1)) return;
+
+        store.insert_module(next_id++, base, base + size, twin->name + " (mapped)", twin->path, twin);
+        printf("[MODULE] %s mapped by the program at %llX-%llX\n", twin->name.c_str(),
+            (unsigned long long)base, (unsigned long long)(base + size));
+    }
+};
+
+}
+
 BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
     std::vector<BCObjectId> raw_data;
@@ -305,6 +490,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
     BCDatabase db;
     db.crc_hash = hdr.hash;
+    MappedImageTracker mapped_images;
 
     uint64_t total_size = fsize - (uint64_t)f.tellg();
     std::vector<char> buffer(total_size);
@@ -539,6 +725,8 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
                 }
 
                 read_syscall_mems(mem_count, false, pending.mems);
+
+                mapped_images.observe(db.store, db.store.get_or_create_def(def_id).name, pca, pending.mems);
 
                 BCInsertionResult r = db.store.insert_syscall_instance(def_id, gateway, pca, std::move(pending.mems));
                 // printf("After syscall insert: modules_.size()=%zu first_module_start=0x%lx\n",

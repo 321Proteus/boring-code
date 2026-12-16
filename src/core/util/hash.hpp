@@ -24,3 +24,13 @@ inline bool verify_window(const uint32_t* a, const uint32_t* b, int w) {
 }
 
 uint32_t file_crc32(const char* path);
+
+/* @brief Generate a compile time string constant hash, for switching over
+ * strings
+ * Source: https://stackoverflow.com/questions/16388510
+ */
+constexpr unsigned int str_cth(const char* str, int h = 0) {
+	return !str[h] ? 5381 : (str_cth(str, h + 1) * 33) ^ str[h];
+}
+
+#define STRCASE(x) case str_cth(x) 

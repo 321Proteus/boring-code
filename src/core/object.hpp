@@ -133,6 +133,10 @@ struct BCModule {
     std::string path;
     std::string name;
 
+    uint32_t file_index = 0;
+    bool mapped = false;        // mapped by the program itself, not by the loader of the OS
+    std::string file_name;
+
     BCModule(BCAddr start, BCAddr end, const std::string& name, const std::string& path)
         : name(name), start(start), end(end), path(path) {} 
 

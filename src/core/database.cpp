@@ -165,13 +165,16 @@ BCInsertionResult BCObjectStore::insert_block(const std::string& name, std::vect
 }
 
 BCInsertionResult BCObjectStore::insert_module(uint32_t index, BCAddr start, BCAddr end,
-    const std::string& name, const std::string& path) {
+    const std::string& name, const std::string& path, const BCModule* file_of) {
 
     BCObjectId id = { index, BCObjectType::Module };
     if (index < modules_.size()) return { id, false };
 
     std::unique_ptr<BCModule> obj = std::make_unique<BCModule>(start, end, name, path);
     obj->index = index;
+    obj->file_index = file_of ? file_of->file_index : index;
+    obj->mapped = file_of != nullptr;
+    obj->file_name = file_of ? file_of->file_name : name;
     
     auto pos = std::lower_bound(
     modules_.begin(), modules_.end(), start,
@@ -179,7 +182,7 @@ BCInsertionResult BCObjectStore::insert_module(uint32_t index, BCAddr start, BCA
             return mod->start < addr;
     });
 
-    names_[name] = id;
+    if (!file_of) names_[name] = id;   // a second mapping would take the name of the first
     modules_.insert(pos, std::move(obj));
 
     return { id, true };

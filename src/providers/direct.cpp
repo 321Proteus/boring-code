@@ -77,8 +77,8 @@ BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, 
         sv.update_job_progress(mr_progress++);    // modules that fail count too
 
         char prefix[5];
-        snprintf(prefix, sizeof(prefix), "%04d", mod->index);
-        std::string buf = std::string(prefix) + "_" + mod->name;
+        snprintf(prefix, sizeof(prefix), "%04d", mod->file_index);
+        std::string buf = std::string(prefix) + "_" + mod->file_name;
         std::string target_path = std::filesystem::path(mod_dir / std::string(buf)).u8string();
 
         printf("Target: %s\n", target_path.c_str());
