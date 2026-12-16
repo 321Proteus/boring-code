@@ -10,7 +10,9 @@
 #include <QVBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <algorithm>
 #include <array>
+#include <QSignalBlocker>
 #include <map>
 #include <set>
 #include <QSet>
@@ -30,7 +32,7 @@ public:
 
         for (int k = 0; k < (int)BCFeatureKind::Count; k++) {
             if ((BCFeatureKind)k == BCFeatureKind::Custom) continue;    // one button per category instead
-            QToolButton* b = makeFilter(feature_name((BCFeatureKind)k), tooltip((BCFeatureKind)k));
+            QToolButton* b = makeFilter(feature_name((BCFeatureKind)k), tooltip((BCFeatureKind)k) + "\nRight click: show only this");
             filters[k] = b;
             bar->addWidget(b);
         }
@@ -76,7 +78,7 @@ public:
         for (const auto& [name, button] : custom) delete button;
         custom.clear();
         for (const QString& name : names) {
-            QToolButton* b = makeFilter(name, "Picked by the rules of this category");
+            QToolButton* b = makeFilter(name, "Picked by the rules of this category\nRight click: show only this");
             b->setChecked(!off.contains(name));
             customBar->addWidget(b);
             custom.push_back({ name, b });
@@ -159,7 +161,26 @@ private:
         b->setStyleSheet("QToolButton { padding: 3px 8px; border: 1px solid #aaa; border-radius: 3px; color: #777; }"
                          "QToolButton:checked { background: #d6e6ff; border-color: #5b8fd6; color: #000; }");
         connect(b, &QToolButton::toggled, this, &FeaturedPanel::applyFilter);
+        b->setContextMenuPolicy(Qt::CustomContextMenu);     // right click: solo
+        connect(b, &QToolButton::customContextMenuRequested, this, [this, b] { solo(b); });
         return b;
+    }
+
+    std::vector<QToolButton*> allFilters() const {
+        std::vector<QToolButton*> all;
+        for (QToolButton* b : filters) if (b) all.push_back(b);
+        for (const auto& [name, b] : custom) all.push_back(b);
+        return all;
+    }
+
+    void solo(QToolButton* only) {
+        const std::vector<QToolButton*> all = allFilters();
+        const bool already = std::all_of(all.begin(), all.end(), [&](QToolButton* b) { return b->isChecked() == (b == only); });
+        for (QToolButton* b : all) {
+            QSignalBlocker blocker(b);
+            b->setChecked(already || b == only);
+        }
+        applyFilter();
     }
 
     uint64_t maskOf(const BCFeaturedEntry& e) const {
