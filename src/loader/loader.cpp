@@ -180,18 +180,14 @@ BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, const std::ve
 }
 
 BCTrace deloop(BCDatabase& db, BCTrace t, BCStatusViewModel& sv) {
-    uint32_t loop_id = db.store.loops().size() + 1;
     sv.setup_job("Collapsing loops", MAX_LOOP_SIZE * 100);
     for (int s=1;s<=MAX_LOOP_SIZE;s++) {
-        std::vector<BCObjectId> flat = flatten(t);
+        std::vector<BCStep> flat = to_steps(t);
         BCTrace stage;
         const uint64_t n = flat.size();
         stage.steps.reserve(n);
-        int total_its = 0;
         int i = 0;
-        int loops_found = 0;
-        int instances_found = 0;
-        const BCObjectId* data = flat.data();
+        const BCStep* data = flat.data();
         uint64_t next_report = 0;
 
         // A loop does not reach from one thread into the next
@@ -201,28 +197,22 @@ BCTrace deloop(BCDatabase& db, BCTrace t, BCStatusViewModel& sv) {
 
             while (i < end) {
                 if (i + 2*s <= end &&
-                    memcmp(data + i, data + i+s, s * sizeof(BCObjectId)) == 0) {
+                    memcmp(data + i, data + i+s, s * sizeof(BCStep)) == 0) {
                     int is = i;
                     int ic = 1;
                     while (i + (ic+1)*s <= end &&
-                        memcmp(data+is, data + i + ic*s, s * sizeof(BCObjectId)) == 0) ic++;
-                    instances_found++;
-                    total_its += (ic - 1);
+                        memcmp(data+is, data + i + ic*s, s * sizeof(BCStep)) == 0) ic++;
                     if (ic >= MIN_LOOP_THRESHOLD) {
                         auto res = db.store.insert_loop("", data+is, data+is+s);
                         stage.push_loop(res.id, ic);
-                        if (res.created) {
-                            loop_id++;
-                            loops_found++;
-                        }
                     } else {
                         for (int iter=0;iter<ic;iter++) { 
-                            for (int j=0;j<s;j++) stage.steps.push_back(data[is+j]);
+                            for (int j=0;j<s;j++) stage.push_step(data[is+j]);
                         }
                     }
                     i += ic * s;
                 } else {
-                    stage.push_object(data[i]);
+                    stage.push_step(data[i]);
                     i++;
                 }
                 if ((uint64_t)i >= next_report) {
@@ -231,27 +221,8 @@ BCTrace deloop(BCDatabase& db, BCTrace t, BCStatusViewModel& sv) {
                 }
             }
         }
-        std::vector<BCObjectId>().swap(flat);
-        int prev_idx = 0;
-        for (auto& step : stage.steps) {
-            if (auto* id = std::get_if<BCObjectId>(&step)) {
-                if (id->type() == BCObjectType::Loop) {
-                    while (id->index() < loop_id && prev_idx < t.steps.size()) {
-                        if (auto* li = std::get_if<BCLoopInstance>(&t.steps[prev_idx])) {
-                            if (li->full_id() == *id) {
-                                step = BCLoopInstance{ id->index(), li->iterations };
-                                prev_idx++;
-                                break;
-                            }
-                        }
-                        prev_idx++;
-                    }
-                }
-            }
-        }
+        std::vector<BCStep>().swap(flat);
         t = std::move(stage);
-        // printf("Size %d: Found %d loops with %d usages and %d total iterations (vec size %zu)\n",
-        //     s, loops_found, instances_found, total_its, t.steps.size());
     }
     sv.update_job_progress(MAX_LOOP_SIZE * 100);
     printf("Found %zu loops and compressed down to %zu lines of trace\n", db.store.loops().size(), t.size());

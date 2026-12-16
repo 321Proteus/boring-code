@@ -10,7 +10,7 @@
 
 namespace {
 
-constexpr int SCHEMA_VERSION = 2;
+constexpr int SCHEMA_VERSION = 3;
 
 const char* SCHEMA = R"sql(
     CREATE TABLE meta (key TEXT PRIMARY KEY, value);
@@ -19,7 +19,7 @@ const char* SCHEMA = R"sql(
     CREATE TABLE syscall_defs (id INTEGER PRIMARY KEY, sysnum INTEGER, name TEXT);
     CREATE TABLE syscalls (id INTEGER PRIMARY KEY, def_id INTEGER, gateway INTEGER, args BLOB, mems BLOB);
     CREATE TABLE exceptions (id INTEGER PRIMARY KEY, info BLOB);
-    CREATE TABLE objects (type INTEGER, id INTEGER, address INTEGER, members BLOB, PRIMARY KEY (type, id));
+    CREATE TABLE objects (type INTEGER, id INTEGER, address INTEGER, members BLOB, iterations BLOB, PRIMARY KEY (type, id));
     CREATE TABLE traces (id INTEGER PRIMARY KEY, name TEXT, steps BLOB, threads BLOB);
     CREATE TABLE names (object INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE comments (module INTEGER, offset INTEGER, text TEXT, PRIMARY KEY (module, offset));
@@ -302,17 +302,21 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
     }
 
     {
-        Statement insert(db_, "INSERT INTO objects VALUES (?, ?, ?, ?)");
+        Statement insert(db_, "INSERT INTO objects VALUES (?, ?, ?, ?, ?)");
         auto head = [&](const BCObject& o) -> Statement& {
             return insert.bind((int64_t)o.id.type()).bind((int64_t)o.id.index());
         };
-        for (const auto& b : store.basic_blocks()) head(*b).bind((int64_t)b->address).bind_null().run();
+        for (const auto& b : store.basic_blocks()) head(*b).bind((int64_t)b->address).bind_null().bind_null().run();
         for (const auto& b : store.blocks()) {
             std::vector<BCObjectId> members;
             for (const BCObject* m : b->members) members.push_back(m->id);
-            head(*b).bind_null().bind(pack_ids(members)).run();
+            head(*b).bind_null().bind(pack_ids(members)).bind_null().run();
         }
-        for (const auto& l : store.loops()) head(*l).bind_null().bind(pack_ids(l->raw_body)).run();
+        for (const auto& l : store.loops()) {
+            std::vector<uint8_t> iterations;
+            for (const uint32_t count : l->body_iterations) put(iterations, count);
+            head(*l).bind_null().bind(pack_ids(l->raw_body)).bind(pack(iterations)).run();
+        }
     }
 
     {
@@ -469,13 +473,19 @@ BCProjectData BCProject::load(BCStatusViewModel& sv) const {
     }
 
     {
-        Statement rows(db_, "SELECT id, members FROM objects WHERE type = ? ORDER BY id");
+        Statement rows(db_, "SELECT id, members, iterations FROM objects WHERE type = ? ORDER BY id");
         rows.bind((int64_t)BCObjectType::Loop);
         while (rows.step()) {
             const std::vector<BCObjectId> body = unpack_ids(rows.blob(1));
             if (body.empty()) throw std::runtime_error("The project file is corrupted (empty loop)");
-            for (const BCObjectId id : body) existing(id);
-            check_id(store.insert_loop("", body.begin(), body.end()).id, rows.integer(0));
+            const std::vector<uint8_t> counts = unpack(rows.blob(2));
+            Reader iterations { counts };
+            std::vector<BCStep> steps;
+            for (const BCObjectId id : body) {
+                existing(id);
+                steps.push_back({ id, iterations.get<uint32_t>() });
+            }
+            check_id(store.insert_loop("", steps.data(), steps.data() + steps.size()).id, rows.integer(0));
         }
     }
 

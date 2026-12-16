@@ -53,8 +53,7 @@ public:
     void insert_syscall_def(uint32_t def_id, uint32_t sysnum, const std::string& name);
     const BCSyscallDef& get_or_create_def(uint32_t def_id);
 
-    template <typename Iterator>
-    BCInsertionResult insert_loop(const std::string& name, Iterator begin, Iterator end) {
+    BCInsertionResult insert_loop(const std::string& name, const BCStep* begin, const BCStep* end) {
 
         uint64_t h = hash_window(begin, end);
         
@@ -62,7 +61,7 @@ public:
         if (loop_it != loop_hashes_.end()) {
             for (uint32_t match : loop_it->second) {
                 const auto& existing = loops_.at(match);
-                if (std::equal(begin, end, existing->raw_body.begin(), existing->raw_body.end())) {
+                if (existing->has_body(begin, end)) {
                     return { { match, BCObjectType::Loop }, false };
                 }
             }

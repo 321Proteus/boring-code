@@ -105,14 +105,37 @@ public:
     void dispatch_details(const BCDetailsViewModel& vm) const override;
 
 };
+// An entry of a trace or of a loop body as a value: the object and, if it is a loop, how often it ran
+// in that place. 0 for anything else. No padding, so that runs of them can be compared as bytes
+struct BCStep {
+    BCObjectId id;
+    uint64_t iterations = 0;
+
+    bool operator==(const BCStep& o) const { return id == o.id && iterations == o.iterations; }
+    explicit operator uint64_t() const { return id.raw * 31 + iterations; }     // for hashing
+};
+static_assert(sizeof(BCStep) == 2 * sizeof(uint64_t));
+
 struct BCLoop : public BCObject {
 public:
     std::vector<BCObject*> body;
     std::vector<BCObjectId> raw_body;
+    std::vector<uint32_t> body_iterations;      // of each member, see BCStep::iterations
 
-    template<typename Iterator>
-    BCLoop(BCObjectId id, const std::string& name, Iterator begin, Iterator end)
-        : BCObject(id, name), raw_body(begin, end) {}
+    BCLoop(BCObjectId id, const std::string& name, const BCStep* begin, const BCStep* end)
+        : BCObject(id, name) {
+        for (const BCStep* step = begin; step != end; step++) {
+            raw_body.push_back(step->id);
+            body_iterations.push_back((uint32_t)step->iterations);
+        }
+    }
+
+    bool has_body(const BCStep* begin, const BCStep* end) const {
+        if ((size_t)(end - begin) != raw_body.size()) return false;
+        for (size_t i = 0; i < raw_body.size(); i++)
+            if (!(begin[i] == BCStep { raw_body[i], body_iterations[i] })) return false;
+        return true;
+    }
 
     BCAddr primary_addr() const override;
     std::vector<BCAddr> get_code_addrs() const override;

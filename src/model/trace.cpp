@@ -22,3 +22,15 @@ std::vector<BCObjectId> flatten(const BCTrace& t, bool blocks_only) {
 
     return flat;  
 }
+
+std::vector<BCStep> to_steps(const BCTrace& t) {
+    std::vector<BCStep> out;
+    out.reserve(t.steps.size());
+
+    for (const BCTraceStep& step : t.steps) {
+        const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&step);
+        out.push_back({ get_id(step), loop ? loop->iterations : (uint64_t)0 });
+    }
+
+    return out;
+}

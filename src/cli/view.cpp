@@ -51,8 +51,11 @@ void ConsoleViewModel::show_details(const BCLoop& loop) const {
     display_object_info(loop);
     
     std::cout << "Members (" << loop.body.size() << "):\n";
-    for (const BCObject* el : loop.body)
-        std::cout << '\t' << el->name << '\n';
+    for (size_t i = 0; i < loop.body.size(); i++) {
+        std::cout << '\t' << loop.body[i]->name;
+        if (loop.body_iterations[i]) std::cout << " (x" << loop.body_iterations[i] << ")";
+        std::cout << '\n';
+    }
 }
 
 void ConsoleViewModel::show_details(const BCSyscall& syscall) const {

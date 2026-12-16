@@ -49,6 +49,13 @@ public:
         steps.emplace_back(BCLoopInstance { loop_id.index(), iterations });
     }
 
+    void push_step(const BCStep& step) {
+        if (step.iterations) push_loop(step.id, (uint32_t)step.iterations);
+        else push_object(step.id);
+    }
+
 };
 
 std::vector<BCObjectId> flatten(const BCTrace& t, bool blocks_only = false);
+// Like flatten, but keeping the iteration counts
+std::vector<BCStep> to_steps(const BCTrace& t);
