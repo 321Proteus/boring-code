@@ -8,6 +8,9 @@ Ever felt overwhelmed by the CFG complexity when analyzing an obfuscated code tr
   - Attaching a binary alongside a trace allows for assembly preview for procedures
   - Fully functional search bar
 
+## Projects
+A loaded trace can be saved as a `.bcproj` file (**File > Save as project** in the GUI, `saveproject <path>` in the CLI), which keeps renames and comments. It holds the compacted trace and the traced modules, so the original files are not needed to reopen it. System libraries are only referenced while the copy installed on this machine is the traced one. Once a project exists, changes are written to it immediately.
+
 ## To Do
   - Trace diffing
   - Advanced analysis and deobfuscation option
@@ -21,6 +24,7 @@ Ever felt overwhelmed by the CFG complexity when analyzing an obfuscated code tr
   - BoringCode deps:
     - [Qt6](https://www.qt.io/)
     - [capstone](https://www.capstone-engine.org/)
+    - [SQLite](https://sqlite.org/)
   - Common deps:
     - [zlib](https://www.zlib.net/)
 
@@ -31,10 +35,10 @@ To build, run `build.(sh/bat) <target> [--rebuild]`, where the target is the des
 
 NOTE: After configuring and building, the command updates the clangd configuration by copying `.clangd-template` and appending the respective `compilationDatabase` to the config file, which resets the clangd server (in case it didn't refresh automatically, you can use Ctrl+Shift+P > "Restart Language Server" in VS Code). On Windows, it also sets MSVC environmental variables by running the matching `vcvars.bat`. **TL;DR: `.clangd` is not the place for saving configs, `.clangd_template` is!** 
 
-On Linux, dependencies can be quickly fetched by installing `qtcreator` (recommended, but `qt6-base-dev` should be enough), `dynamorio`, `pkgconf`, `libcapstone-dev` and `zlib` from your favourite package manager.
+On Linux, dependencies can be quickly fetched by installing `qtcreator` (recommended, but `qt6-base-dev` should be enough), `dynamorio`, `pkgconf`, `libcapstone-dev`, `libsqlite3-dev` and `zlib` from your favourite package manager.
 
 On Windows, we recommend downloading:
   - Qt using the [community installer](https://www.qt.io/development/download-qt-installer-oss)
-  - `pkgconf`, `capstone` and `zlib` from [vcpkg](https://vcpkg.io/) (**Remember to fetch from both `x86-windows` and `x64-windows` triplets!**)
+  - `pkgconf`, `capstone`, `sqlite3` and `zlib` from [vcpkg](https://vcpkg.io/) (**Remember to fetch from both `x86-windows` and `x64-windows` triplets!**)
   - DynamoRIO from their [releases page](https://dynamorio.org/page_releases.html)
 The default dependency paths are listed as variables in `build.bat` - you can follow or change them to match your real locations.
