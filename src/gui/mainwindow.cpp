@@ -109,7 +109,9 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     thread_box = new QComboBox(this);
     thread_box->setToolTip("Go to the first step of a thread");
     thread_box->hide();
-    toggles->addWidget(thread_box);
+
+    ui->rightLayout->insertWidget(ui->rightLayout->indexOf(ui->TraceView->parentWidget()),
+        thread_box, 0, Qt::AlignLeft);
 
     connect(thread_box, &QComboBox::activated, this, [this](int index) {
         auto* model = qobject_cast<TraceModel*>(ui->TraceView->model());
