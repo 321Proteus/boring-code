@@ -88,6 +88,9 @@ public:
     auto const& blocks() const { return blocks_; };
     auto const& loops() const { return loops_; };
     auto const& modules() const { return modules_; };
+    auto const& syscalls() const { return syscalls_; };
+    auto const& exceptions() const { return exceptions_; };
+    auto const& syscall_defs() const { return syscall_defs_; };
 
     void rename(BCObjectId id, const std::string& new_name);
 
@@ -112,6 +115,14 @@ private:
     // For modules, the counter is the internal on bc_module_trace_t.id provided by the tracer
 };
 
+// Where a comment sits: a module and an offset in it, or NO_MODULE and an absolute address
+struct BCLocation {
+    static constexpr int64_t NO_MODULE = -1;
+    int64_t module;
+    uint64_t offset;
+    bool operator<(const BCLocation& o) const { return module != o.module ? module < o.module : offset < o.offset; }
+};
+
 class BCDatabase {
 public:
     
@@ -122,6 +133,20 @@ public:
     std::unordered_map<BCObjectId, std::map<BCObjectId, int>> next_map;
     std::unordered_map<BCObjectId, std::map<BCObjectId, int>> prev_map;
     uint32_t crc_hash;
+    bool x64 = false;
+
+    // What the analyst added. Everything else can be derived from the trace
+    std::map<BCObjectId, std::string> user_names;
+    std::map<BCLocation, std::string> comments;
+
+    // False if there is no such object, or the name is empty or belongs to another object
+    bool rename_by_user(BCObjectId id, const std::string& name);
+    // Renames without those checks, to bring back saved names in any order
+    void apply_user_name(BCObjectId id, const std::string& name);
+
+    BCLocation location_of(BCAddr address) const;
+    std::string comment_at(BCAddr address) const;                // empty if there is none
+    void set_comment(BCAddr address, const std::string& text);   // empty text removes it
 
     void apply_prevs_nexts(BCStatusViewModel& sv);
     void apply_trace(BCTrace trace);

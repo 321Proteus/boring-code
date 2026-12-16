@@ -198,6 +198,7 @@ BCInsertionResult BCObjectStore::insert_syscall_instance(
     std::unique_ptr<BCSyscall> obj = std::make_unique<BCSyscall>(id, def, gw, args, std::move(mems));
 
     if (!names_.count(def.name)) names_[def.name] = id;
+    obj->def_id = def_id;
     syscalls_.push_back(std::move(obj));
 
     return { id, true };
@@ -372,4 +373,51 @@ void BCDatabase::find_hot_cold_blocks(BCStatusViewModel& sv) {
         }
     }
 
+}
+
+bool BCDatabase::rename_by_user(BCObjectId id, const std::string& name) {
+    const BCObject* obj = store.get(id);
+    if (!obj || name.empty()) return false;
+    if (obj->name == name) return true;
+
+    const BCObject* taken = store.get_by_name(name);
+    if (taken && taken->id != id
+        && !(id.type() == BCObjectType::Syscall && taken->id.type() == BCObjectType::Syscall)) return false;
+
+    apply_user_name(id, name);
+    return true;
+}
+
+void BCDatabase::apply_user_name(BCObjectId id, const std::string& name) {
+    BCObject* obj = store.get(id);
+    if (!obj) return;
+
+    store.rename(id, name);
+    user_names[id] = name;
+
+    for (const Neighbor& prev : obj->prevs) {
+        if (BCObject* o = store.get(prev.id))
+            for (Neighbor& n : o->nexts) if (n.id == id) n.name = name;
+    }
+    
+    for (const Neighbor& next : obj->nexts) {
+        if (BCObject* o = store.get(next.id))
+            for (Neighbor& n : o->prevs) if (n.id == id) n.name = name;
+    }
+}
+
+BCLocation BCDatabase::location_of(BCAddr address) const {
+    const BCModule* module = store.get_module_by_addr(address);
+    if (!module) return { BCLocation::NO_MODULE, address };
+    return { module->index, address - module->start };
+}
+
+std::string BCDatabase::comment_at(BCAddr address) const {
+    auto it = comments.find(location_of(address));
+    return it != comments.end() ? it->second : std::string();
+}
+
+void BCDatabase::set_comment(BCAddr address, const std::string& text) {
+    if (text.empty()) comments.erase(location_of(address));
+    else comments[location_of(address)] = text;
 }

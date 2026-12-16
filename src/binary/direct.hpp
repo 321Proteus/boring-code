@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -16,6 +17,7 @@
 class MappedFile {
 public:
     MappedFile(const std::string& path);
+    MappedFile(std::vector<uint8_t> bytes);     // holds a copy that is not on disk
     ~MappedFile();
 
     const uint8_t* data() const { return data_; };
@@ -26,7 +28,8 @@ private:
     size_t size_ = 0;
 
     struct Impl;
-    Impl* impl_;
+    Impl* impl_ = nullptr;
+    std::vector<uint8_t> owned_;
 };
 
 struct BCFileSection {
@@ -528,4 +531,12 @@ public:
 
 };
 
-BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, BCStatusViewModel& sv);
+// The files modules are read from, by BCModule::file_index
+using BCModuleFiles = std::map<uint32_t, std::shared_ptr<MappedFile>>;
+
+// Parses a module's file and adds a provider for it. Failures are printed
+void register_module(BCCodeProviderRegistry& registry, const BCModule& module, std::shared_ptr<MappedFile> file);
+
+// Finds the modules next to the trace or where they were loaded from. files receives what was used
+BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, BCStatusViewModel& sv,
+    BCModuleFiles* files = nullptr);

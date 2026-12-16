@@ -436,6 +436,7 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
 
     BCDatabase db;
     db.crc_hash = hdr.hash;
+    db.x64 = hdr.arch != 0;
     MappedImageTracker mapped_images;
 
     uint64_t total_size = fsize - (uint64_t)f.tellg();

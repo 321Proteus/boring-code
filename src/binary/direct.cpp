@@ -1,11 +1,16 @@
 #include "binary/direct.hpp"
 #include "model/database.hpp"
 #include "model/view.hpp"
-#include "util/file_type.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
+
+MappedFile::MappedFile(std::vector<uint8_t> bytes)
+    : owned_(std::move(bytes)) {
+    data_ = owned_.data();
+    size_ = owned_.size();
+}
 
 #ifndef _WIN32
 
@@ -31,7 +36,7 @@ MappedFile::MappedFile(const std::string& path)
 
 MappedFile::~MappedFile() {
     if (impl_) {
-        if (data_) munmap(data_, size_);
+        if (data_) munmap(data_, size_);        // owned bytes have no impl_
         if (impl_->fd != -1) close(impl_->fd);
         delete impl_;
     } 
@@ -57,6 +62,7 @@ MappedFile::MappedFile(const std::string& path) {
 }
 
 MappedFile::~MappedFile() {
+    if (!impl_) return;
     if (data_) UnmapViewOfFile(data_);
     if (impl_->mapping != NULL) CloseHandle((HANDLE)impl_->mapping);
     if (impl_->file != INVALID_HANDLE_VALUE) CloseHandle((HANDLE)impl_->file);
@@ -64,7 +70,26 @@ MappedFile::~MappedFile() {
 
 #endif
 
-BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, BCStatusViewModel& sv) {
+void register_module(BCCodeProviderRegistry& registry, const BCModule& module, std::shared_ptr<MappedFile> file) {
+    try {
+        std::unique_ptr<DirectCodeProvider> provider = std::make_unique<DirectCodeProvider>(file, module.start, module.end);
+
+        const uint8_t* h = file->data();
+        if (file->size() >= 4 && h[0] == 'M' && h[1] == 'Z')                      provider->parse_pe();
+        else if (file->size() >= 4 && memcmp(h, "\x7f" "ELF", 4) == 0)  provider->parse_elf();
+
+        provider->init_cs_handler();
+
+        registry.register_provider(module, std::move(provider));
+        printf("Successfully registered module %s\n", module.name.c_str());
+
+    } catch (const std::runtime_error& e) {
+        printf("Failed to register module %s\n", e.what());
+    }
+}
+
+BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, BCStatusViewModel& sv,
+        BCModuleFiles* files) {
     BCCodeProviderRegistry registry;
 
     sv.setup_job("Resolving modules", db.store.modules().size());
@@ -97,18 +122,9 @@ BCCodeProviderRegistry resolve_modules(const std::string& path, BCDatabase& db, 
         }
 
         try {
-            BCFileType type = detect_type(target_path);
-
             std::shared_ptr<MappedFile> file = std::make_shared<MappedFile>(target_path);
-            std::unique_ptr<DirectCodeProvider> provider = std::make_unique<DirectCodeProvider>(file, mod->start, mod->end);
-
-            if (type == BCFileType::PE)         provider->parse_pe();
-            else if (type == BCFileType::ELF)   provider->parse_elf();
-
-            provider->init_cs_handler();
-
-            registry.register_provider(*mod, std::move(provider));
-            printf("Successfully registered module %s\n", mod->name.c_str());
+            if (files) (*files)[mod->file_index] = file;
+            register_module(registry, *mod, std::move(file));
 
         } catch (const std::runtime_error& e) {
             printf("Failed to register module %s\n", e.what());

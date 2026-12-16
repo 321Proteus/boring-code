@@ -8,6 +8,8 @@
 #include "analysis/simplify/simplifier.hpp"
 #include "model/view.hpp"
 #include "binary/direct.hpp"
+#include "project/project.hpp"
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -19,6 +21,11 @@
 class Session {
 private:
     std::map<std::string, std::any> data;
+
+    // Kept for saving the loaded trace as a project
+    BCModuleFiles module_files;
+    std::string own_rules;
+    std::string trace_name;
 public:
 
     std::unique_ptr<BCDatabase> database;
@@ -28,6 +35,7 @@ public:
 
     std::unique_ptr<BCCodeProviderRegistry> provider_registry;
     std::vector<BCFeaturedEntry> featured;
+    std::unique_ptr<BCProject> project;     // null while working on a bare trace
 
     uint32_t checksum;
 
@@ -62,37 +70,95 @@ public:
 
         BCStatusViewModel& sv = model ? *model : *status_view;
 
-        database = std::make_unique<BCDatabase>(load_database(path, sv));
-        this->checksum = database->crc_hash;
-        provider_registry = std::make_unique<BCCodeProviderRegistry>(resolve_modules(path, *database, sv));
-        resolve_cross_module_symbols(*database, *provider_registry, sv);
+        auto db = std::make_unique<BCDatabase>(load_database(path, sv));
+        BCModuleFiles files;
+        auto registry = std::make_unique<BCCodeProviderRegistry>(resolve_modules(path, *db, sv, &files));
 
+        std::string rules;
+        std::ifstream file(path + ".rules");
+        if (file) {
+            std::stringstream text;
+            text << file.rdbuf();
+            rules = text.str();
+        }
+
+        adopt(std::move(db), std::move(registry), std::move(files), std::move(rules), path + ".rules", sv);
+        trace_name = std::filesystem::u8path(path).filename().u8string();
+        project.reset();
+    }
+
+    void open_project(const std::string& path, BCStatusViewModel* model = nullptr) {
+
+        BCStatusViewModel& sv = model ? *model : *status_view;
+
+        std::unique_ptr<BCProject> opened = BCProject::open(path);
+        BCProjectData stored = opened->load(sv);
+
+        stored.database->apply_prevs_nexts(sv);
+        stored.database->find_hot_cold_blocks(sv);
+
+        auto registry = std::make_unique<BCCodeProviderRegistry>();
+        for (const auto& module : stored.database->store.modules()) {
+            auto file = stored.files.find(module->file_index);
+            if (file != stored.files.end()) register_module(*registry, *module, file->second);
+        }
+
+        adopt(std::move(stored.database), std::move(registry), std::move(stored.files), std::move(stored.rules),
+            path + " (rules)", sv);
+        project = std::move(opened);
+    }
+
+    // From here on the session works on the project: later names and comments are written to it at once
+    void save_project(const std::string& path) {
+        if (!database) throw std::runtime_error("Nothing is loaded");
+        project = BCProject::create(path, trace_name, *database, own_rules, module_files);
+    }
+
+    // False if the name is empty or already taken
+    bool rename(BCObjectId id, const std::string& name) {
+        if (!database->rename_by_user(id, name)) return false;
+        
+        auto it = database->user_names.find(id);
+        if (project && it != database->user_names.end()) project->set_name(id, it->second);
+        return true;
+    }
+
+    // Empty text removes the comment
+    void set_comment(BCAddr address, const std::string& text) {
+        database->set_comment(address, text);
+        if (project) project->set_comment(database->location_of(address), text);
+    }
+
+private:
+    // What a trace and a project have in common once the database is built
+    void adopt(std::unique_ptr<BCDatabase> db, std::unique_ptr<BCCodeProviderRegistry> registry,
+            BCModuleFiles files, std::string rules_text, const std::string& rules_source, BCStatusViewModel& sv) {
+
+        resolve_cross_module_symbols(*db, *registry, sv);
+
+        // The built-in rules, plus the trace's own
         BCRuleSet rules;
-        load_rules(rules, path, sv);
+        std::string errors;
+        rules.parse(builtin_rules(), "builtin.rules", errors);
+        if (!rules_text.empty()) rules.parse(rules_text, rules_source, errors);
+        if (!errors.empty()) sv.show_error(errors);
+
         BCFeaturedOptions options;
         options.rules = &rules;
         if (analysis_available()) options.accesses = find_accesses;
         else if (rules.needs_accesses())
             sv.show_error("The rules use read or write, which need a BoringCode built with Triton");
 
-        featured = compute_featured(*database, provider_registry.get(), sv, options);
-        
-    }
+        featured = compute_featured(*db, registry.get(), sv, options);
 
-private:
-    // The built-in rules, plus the ones in <trace path>.rules if there is such a file
-    static void load_rules(BCRuleSet& rules, const std::string& trace_path, BCStatusViewModel& sv) {
-        std::string errors;
-        rules.parse(builtin_rules(), "builtin.rules", errors);
+        const auto names = db->user_names;
+        for (const auto& [id, name] : names) db->apply_user_name(id, name);
 
-        const std::string own = trace_path + ".rules";
-        std::ifstream file(own);
-        if (file) {
-            std::stringstream text;
-            text << file.rdbuf();
-            rules.parse(text.str(), own, errors);
-        }
-        if (!errors.empty()) sv.show_error(errors);
+        database = std::move(db);
+        provider_registry = std::move(registry);
+        module_files = std::move(files);
+        own_rules = std::move(rules_text);
+        checksum = database->crc_hash;
     }
 
 };

@@ -1,0 +1,519 @@
+#include "project/project.hpp"
+#include "model/system_module.hpp"
+#include "util/file_type.hpp"
+#include "util/hash.hpp"
+#include <cstring>
+#include <filesystem>
+#include <sqlite3.h>
+#include <stdexcept>
+#include <zlib.h>
+
+namespace {
+
+constexpr int SCHEMA_VERSION = 1;
+
+const char* SCHEMA = R"sql(
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+    CREATE TABLE modules (id INTEGER PRIMARY KEY, start INTEGER, end INTEGER, name TEXT, path TEXT,
+        file_id INTEGER, crc INTEGER, data BLOB);
+    CREATE TABLE syscall_defs (id INTEGER PRIMARY KEY, sysnum INTEGER, name TEXT);
+    CREATE TABLE syscalls (id INTEGER PRIMARY KEY, def_id INTEGER, gateway INTEGER, args BLOB, mems BLOB);
+    CREATE TABLE exceptions (id INTEGER PRIMARY KEY, info BLOB);
+    CREATE TABLE objects (type INTEGER, id INTEGER, address INTEGER, members BLOB, PRIMARY KEY (type, id));
+    CREATE TABLE traces (id INTEGER PRIMARY KEY, name TEXT, steps BLOB);
+    CREATE TABLE names (object INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE comments (module INTEGER, offset INTEGER, text TEXT, PRIMARY KEY (module, offset));
+)sql";
+
+[[noreturn]] void fail(sqlite3* db, const std::string& what) {
+    throw std::runtime_error(what + ": " + (db ? sqlite3_errmsg(db) : "out of memory"));
+}
+
+void execute(sqlite3* db, const std::string& sql) {
+    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) fail(db, "Project database");
+}
+
+class Statement {
+public:
+    Statement(sqlite3* db, const char* sql) : db(db) {
+        if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) fail(db, "Project database");
+    }
+    ~Statement() { sqlite3_finalize(st); }
+    Statement(const Statement&) = delete;
+    Statement& operator=(const Statement&) = delete;
+
+    Statement& bind(int64_t v) { check(sqlite3_bind_int64(st, ++bound, v)); return *this; }
+    Statement& bind(const std::string& v) {
+        check(sqlite3_bind_text(st, ++bound, v.data(), (int)v.size(), SQLITE_TRANSIENT));
+        return *this;
+    }
+    Statement& bind(const std::vector<uint8_t>& v) {
+        check(sqlite3_bind_blob64(st, ++bound, v.empty() ? (const void*)"" : v.data(), v.size(), SQLITE_TRANSIENT));
+        return *this;
+    }
+    Statement& bind_null() { check(sqlite3_bind_null(st, ++bound)); return *this; }
+
+    // True while there is a row
+    bool step() {
+        const int result = sqlite3_step(st);
+        if (result == SQLITE_ROW) return true;
+        if (result != SQLITE_DONE) fail(db, "Project database");
+        return false;
+    }
+    // Runs a statement that returns nothing and makes it ready for the next values
+    void run() {
+        step();
+        sqlite3_reset(st);
+        bound = 0;
+    }
+
+    int64_t integer(int column) const { return sqlite3_column_int64(st, column); }
+    bool is_null(int column) const { return sqlite3_column_type(st, column) == SQLITE_NULL; }
+    std::string text(int column) const {
+        const unsigned char* p = sqlite3_column_text(st, column);
+        return p ? std::string((const char*)p, sqlite3_column_bytes(st, column)) : std::string();
+    }
+    std::vector<uint8_t> blob(int column) const {
+        const uint8_t* p = (const uint8_t*)sqlite3_column_blob(st, column);
+        return { p, p + sqlite3_column_bytes(st, column) };
+    }
+
+private:
+    void check(int result) { if (result != SQLITE_OK) fail(db, "Project database"); }
+
+    sqlite3* db;
+    sqlite3_stmt* st = nullptr;
+    int bound = 0;
+};
+
+// Byte buffers, little-endian like the trace itself
+
+template <typename T>
+void put(std::vector<uint8_t>& out, const T& value) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&value);
+    out.insert(out.end(), p, p + sizeof(T));
+}
+
+struct Reader {
+    const std::vector<uint8_t>& in;
+    size_t at = 0;
+
+    bool done() const { return at >= in.size(); }
+
+    const uint8_t* take(size_t size) {
+        if (size > in.size() - at) throw std::runtime_error("The project file is corrupted (short record)");
+        const uint8_t* p = in.data() + at;
+        at += size;
+        return p;
+    }
+
+    template <typename T>
+    T get() {
+        T value;
+        std::memcpy(&value, take(sizeof(T)), sizeof(T));
+        return value;
+    }
+};
+
+// The unpacked size followed by the zlib stream
+std::vector<uint8_t> pack(const uint8_t* data, size_t size) {
+    uLongf length = compressBound((uLong)size);
+    std::vector<uint8_t> out(sizeof(uint64_t) + length);
+
+    const uint64_t original = size;
+    std::memcpy(out.data(), &original, sizeof(original));
+    if (compress(out.data() + sizeof(original), &length, data, (uLong)size) != Z_OK)
+        throw std::runtime_error("Compression failed");
+
+    out.resize(sizeof(original) + length);
+    return out;
+}
+
+std::vector<uint8_t> pack(const std::vector<uint8_t>& data) { return pack(data.data(), data.size()); }
+
+std::vector<uint8_t> unpack(const std::vector<uint8_t>& in) {
+    Reader r { in };
+    const uint64_t size = r.get<uint64_t>();
+    // zlib cannot expand data further than about 1032 times
+    if (size > (uint64_t)in.size() * 1100) throw std::runtime_error("The project file is corrupted (bad size)");
+
+    std::vector<uint8_t> out(size);
+    uLongf length = (uLongf)size;
+    const Bytef* source = in.data() + sizeof(uint64_t);
+    if (uncompress(out.data(), &length, source, (uLong)(in.size() - sizeof(uint64_t))) != Z_OK || length != size)
+        throw std::runtime_error("The project file is corrupted (bad compressed data)");
+    return out;
+}
+
+uint32_t crc_of(const MappedFile& file) {
+    return (uint32_t)crc32(crc32(0L, Z_NULL, 0), file.data(), (uInt)file.size());
+}
+
+// System libraries are only referenced, as long as the file at their path is the one that was analysed
+bool needs_embedding(const BCModule& module, uint32_t crc) {
+    if (!is_system_module(module)) return true;
+    std::error_code ignored;
+    return !std::filesystem::is_regular_file(module.path, ignored)
+        || (uint32_t)calculate_file_crc32(module.path) != crc;
+}
+
+std::vector<uint8_t> pack_ids(const std::vector<BCObjectId>& ids) {
+    std::vector<uint8_t> out;
+    for (const BCObjectId id : ids) put(out, id.raw);
+    return pack(out);
+}
+
+std::vector<BCObjectId> unpack_ids(const std::vector<uint8_t>& packed) {
+    const std::vector<uint8_t> bytes = unpack(packed);
+    std::vector<BCObjectId> ids;
+    for (Reader r { bytes }; !r.done();) ids.push_back(BCObjectId(r.get<uint64_t>()));
+    return ids;
+}
+
+} // namespace
+
+BCProject::BCProject(const std::string& path, int flags) : path_(path) {
+    if (sqlite3_open_v2(path.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
+        const std::string message = db_ ? sqlite3_errmsg(db_) : "out of memory";
+        sqlite3_close(db_);
+        throw std::runtime_error("Cannot open " + path + ": " + message);
+    }
+    sqlite3_busy_timeout(db_, 2000);
+}
+
+BCProject::~BCProject() {
+    sqlite3_close(db_);
+}
+
+std::unique_ptr<BCProject> BCProject::create(const std::string& path, const std::string& trace_name,
+        const BCDatabase& db, const std::string& rules, const BCModuleFiles& files) {
+
+    namespace fs = std::filesystem;
+    const fs::path target = fs::u8path(path);
+    if (fs::exists(target) && detect_type(path) != BCFileType::BCPROJECT)
+        throw std::runtime_error(path + " exists and is not a BoringCode project, it was not overwritten");
+
+    // Written aside and moved into place, so that a failure leaves an older project intact
+    const std::string partial = path + ".partial";
+    fs::remove(fs::u8path(partial));
+    try {
+        BCProject project(partial, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+        project.write(trace_name, db, rules, files);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(fs::u8path(partial), ignored);
+        throw;
+    }
+    fs::rename(fs::u8path(partial), target);
+
+    return open(path);
+}
+
+std::unique_ptr<BCProject> BCProject::open(const std::string& path) {
+    if (detect_type(path) != BCFileType::BCPROJECT)
+        throw std::runtime_error(path + " is not a BoringCode project");
+
+    std::unique_ptr<BCProject> project(new BCProject(path, SQLITE_OPEN_READWRITE));
+
+    Statement version(project->db_, "PRAGMA user_version");
+    if (!version.step() || version.integer(0) != SCHEMA_VERSION)
+        throw std::runtime_error(path + " was made by a different version of BoringCode");
+
+    return project;
+}
+
+void BCProject::write(const std::string& trace_name, const BCDatabase& db, const std::string& rules,
+        const BCModuleFiles& files) {
+
+    const BCObjectStore& store = db.store;
+
+    execute(db_, "BEGIN");
+    execute(db_, "PRAGMA application_id = " + std::to_string(BC_PROJECT_APPLICATION_ID));
+    execute(db_, "PRAGMA user_version = " + std::to_string(SCHEMA_VERSION));
+    execute(db_, SCHEMA);
+
+    {
+        Statement meta(db_, "INSERT INTO meta VALUES (?, ?)");
+        meta.bind(std::string("hash")).bind((int64_t)db.crc_hash).run();
+        meta.bind(std::string("x64")).bind((int64_t)db.x64).run();
+        meta.bind(std::string("rules")).bind(rules).run();
+    }
+
+    {
+        Statement insert(db_, "INSERT INTO modules VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        for (const auto& m : store.modules()) {
+            insert.bind((int64_t)m->index).bind((int64_t)m->start).bind((int64_t)m->end)
+                .bind(m->name).bind(m->path).bind((int64_t)m->file_index);
+
+            auto file = files.find(m->file_index);
+            if (file == files.end()) {
+                insert.bind_null().bind_null();
+            } else {
+                const uint32_t crc = crc_of(*file->second);
+                insert.bind((int64_t)crc);
+                // A second mapping uses the file of the first
+                if (m->index == m->file_index && needs_embedding(*m, crc))
+                    insert.bind(pack(file->second->data(), file->second->size()));
+                else insert.bind_null();
+            }
+            insert.run();
+        }
+    }
+
+    {
+        Statement insert(db_, "INSERT INTO syscall_defs VALUES (?, ?, ?)");
+        for (const auto& [id, def] : store.syscall_defs())
+            insert.bind((int64_t)id).bind((int64_t)def.sysnum).bind(def.name).run();
+    }
+
+    {
+        Statement insert(db_, "INSERT INTO syscalls VALUES (?, ?, ?, ?, ?)");
+        for (const auto& s : store.syscalls()) {
+            std::vector<uint8_t> args, mems;
+            for (const BCSyscallArg& a : s->args) {
+                put(args, a.value_pre);
+                put(args, a.value_post);
+                put(args, a.ordinal);
+                put(args, a.size);
+                put(args, (uint32_t)a.mode);
+            }
+            for (const BCSyscallMem& m : s->mems) {
+                put(mems, (uint64_t)m.addr);
+                put(mems, (uint32_t)m.size);
+                put(mems, (int8_t)m.ordinal);
+                put(mems, (uint8_t)m.pre);
+                put(mems, (uint32_t)m.mode);
+                put(mems, (uint32_t)m.type);
+                put(mems, (uint32_t)m.data.size());
+                mems.insert(mems.end(), m.data.begin(), m.data.end());
+            }
+            insert.bind((int64_t)s->id.index()).bind((int64_t)s->def_id).bind((int64_t)s->gateway)
+                .bind(args).bind(mems).run();
+        }
+    }
+
+    {
+        Statement insert(db_, "INSERT INTO exceptions VALUES (?, ?)");
+        for (const auto& e : store.exceptions()) {
+            std::vector<uint8_t> info;
+            put(info, e->info);
+            insert.bind((int64_t)e->id.index()).bind(info).run();
+        }
+    }
+
+    {
+        Statement insert(db_, "INSERT INTO objects VALUES (?, ?, ?, ?)");
+        auto head = [&](const BCObject& o) -> Statement& {
+            return insert.bind((int64_t)o.id.type()).bind((int64_t)o.id.index());
+        };
+        for (const auto& b : store.basic_blocks()) head(*b).bind((int64_t)b->address).bind_null().run();
+        for (const auto& b : store.blocks()) {
+            std::vector<BCObjectId> members;
+            for (const BCObject* m : b->members) members.push_back(m->id);
+            head(*b).bind_null().bind(pack_ids(members)).run();
+        }
+        for (const auto& l : store.loops()) head(*l).bind_null().bind(pack_ids(l->raw_body)).run();
+    }
+
+    {
+        std::vector<uint8_t> steps;
+        steps.reserve(db.trace.size() * (sizeof(uint64_t) + sizeof(uint32_t)));
+        for (const BCTraceStep& step : db.trace.steps) {
+            const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&step);
+            put(steps, get_id(step).raw);
+            put(steps, loop ? loop->iterations : (uint32_t)0);    // 0: not a loop instance
+        }
+        Statement insert(db_, "INSERT INTO traces (name, steps) VALUES (?, ?)");
+        insert.bind(trace_name).bind(pack(steps)).run();
+    }
+
+    for (const auto& [id, name] : db.user_names) set_name(id, name);
+    for (const auto& [location, text] : db.comments) set_comment(location, text);
+
+    execute(db_, "COMMIT");
+}
+
+BCProjectData BCProject::load(BCStatusViewModel& sv) const {
+
+    BCProjectData data;
+    data.database = std::make_unique<BCDatabase>();
+    BCDatabase& db = *data.database;
+    BCObjectStore& store = db.store;
+
+    {
+        Statement meta(db_, "SELECT key, value FROM meta");
+        while (meta.step()) {
+            const std::string key = meta.text(0);
+            if (key == "hash") db.crc_hash = (uint32_t)meta.integer(1);
+            else if (key == "x64") db.x64 = meta.integer(1) != 0;
+            else if (key == "rules") data.rules = meta.text(1);
+        }
+    }
+
+    sv.setup_job("Loading modules", 1);
+    {
+        Statement rows(db_, "SELECT id, start, end, name, path, file_id, crc, data FROM modules ORDER BY id");
+        std::map<uint32_t, const BCModule*> by_id;
+        while (rows.step()) {
+            const uint32_t id = (uint32_t)rows.integer(0), file_id = (uint32_t)rows.integer(5);
+            const BCModule* file_of = nullptr;
+            if (file_id != id) {
+                auto original = by_id.find(file_id);
+                if (original != by_id.end()) file_of = original->second;
+            }
+            store.insert_module(id, rows.integer(1), rows.integer(2), rows.text(3), rows.text(4), file_of);
+            for (const auto& m : store.modules()) if (m->index == id) by_id[id] = m.get();
+
+            if (file_of || rows.is_null(6)) continue;    // a second mapping, or no file was found
+
+            const std::string path = rows.text(4);
+            try {
+                std::shared_ptr<MappedFile> file;
+                if (!rows.is_null(7)) {
+                    file = std::make_shared<MappedFile>(unpack(rows.blob(7)));
+                } else if (std::filesystem::exists(path)) {
+                    file = std::make_shared<MappedFile>(path);
+                    if (crc_of(*file) != (uint32_t)rows.integer(6))
+                        sv.show_error(path + " has changed since the project was saved, its code may be wrong");
+                } else {
+                    sv.show_error(path + " is missing, its code is not available");
+                }
+                if (file) data.files[id] = std::move(file);
+            } catch (const std::runtime_error& e) {
+                sv.show_error(e.what());
+            }
+        }
+    }
+
+    sv.setup_job("Loading objects", 1);
+    {
+        Statement rows(db_, "SELECT id, sysnum, name FROM syscall_defs");
+        while (rows.step()) store.insert_syscall_def((uint32_t)rows.integer(0), (uint32_t)rows.integer(1), rows.text(2));
+    }
+
+    // Ids are handed out in order of insertion, so every kind is read back sorted by id. Blocks and
+    // loops come last, as they point at the others
+    auto check_id = [](BCObjectId made, int64_t stored) {
+        if (made.index() != (uint32_t)stored) throw std::runtime_error("The project file is corrupted (ids have gaps)");
+    };
+    auto existing = [&](BCObjectId id) {
+        BCObject* object = store.get(id);
+        if (!object) throw std::runtime_error("The project file is corrupted (missing object)");
+        return object;
+    };
+
+    {
+        Statement rows(db_, "SELECT id, address FROM objects WHERE type = ? ORDER BY id");
+        rows.bind((int64_t)BCObjectType::BasicBlock);
+        while (rows.step()) check_id(store.insert_basic_block("", rows.integer(1)).id, rows.integer(0));
+    }
+
+    {
+        Statement rows(db_, "SELECT id, def_id, gateway, args, mems FROM syscalls ORDER BY id");
+        while (rows.step()) {
+            std::vector<BCSyscallArg> args;
+            const std::vector<uint8_t> arg_bytes = rows.blob(3), mem_bytes = rows.blob(4);
+            for (Reader r { arg_bytes }; !r.done();) {
+                BCSyscallArg a;
+                a.value_pre = r.get<uint64_t>();
+                a.value_post = r.get<uint64_t>();
+                a.ordinal = r.get<int8_t>();
+                a.size = r.get<uint8_t>();
+                a.mode = (bc_syscall_arg_mode_t)r.get<uint32_t>();
+                args.push_back(a);
+            }
+
+            std::vector<BCSyscallMem> mems;
+            for (Reader r { mem_bytes }; !r.done();) {
+                BCSyscallMem m;
+                m.addr = r.get<uint64_t>();
+                m.size = r.get<uint32_t>();
+                m.ordinal = r.get<int8_t>();
+                m.pre = r.get<uint8_t>() != 0;
+                m.mode = (bc_syscall_arg_mode_t)r.get<uint32_t>();
+                m.type = (bc_syscall_mem_type_t)r.get<uint32_t>();
+                const uint32_t size = r.get<uint32_t>();
+                const uint8_t* bytes = r.take(size);
+                m.data.assign(bytes, bytes + size);
+                mems.push_back(std::move(m));
+            }
+
+            check_id(store.insert_syscall_instance((uint32_t)rows.integer(1),
+                (bc_syscall_gateway_t)rows.integer(2), args, std::move(mems)).id, rows.integer(0));
+        }
+    }
+
+    {
+        Statement rows(db_, "SELECT id, info FROM exceptions ORDER BY id");
+        while (rows.step()) {
+            const std::vector<uint8_t> bytes = rows.blob(1);
+            Reader r { bytes };
+            check_id(store.insert_exception(r.get<bc_exception_trace_t>()).id, rows.integer(0));
+        }
+    }
+
+    {
+        Statement rows(db_, "SELECT id, members FROM objects WHERE type = ? ORDER BY id");
+        rows.bind((int64_t)BCObjectType::Block);
+        while (rows.step()) {
+            std::vector<BCObject*> members;
+            for (const BCObjectId id : unpack_ids(rows.blob(1))) members.push_back(existing(id));
+            if (members.empty()) throw std::runtime_error("The project file is corrupted (empty block)");
+            check_id(store.insert_block("", members).id, rows.integer(0));
+        }
+    }
+
+    {
+        Statement rows(db_, "SELECT id, members FROM objects WHERE type = ? ORDER BY id");
+        rows.bind((int64_t)BCObjectType::Loop);
+        while (rows.step()) {
+            const std::vector<BCObjectId> body = unpack_ids(rows.blob(1));
+            if (body.empty()) throw std::runtime_error("The project file is corrupted (empty loop)");
+            for (const BCObjectId id : body) existing(id);
+            check_id(store.insert_loop("", body.begin(), body.end()).id, rows.integer(0));
+        }
+    }
+
+    sv.setup_job("Loading the trace", 1);
+    {
+        Statement rows(db_, "SELECT steps FROM traces ORDER BY id LIMIT 1");
+        if (!rows.step()) throw std::runtime_error("The project holds no trace");
+
+        const std::vector<uint8_t> bytes = unpack(rows.blob(0));
+        BCTrace trace;
+        trace.steps.reserve(bytes.size() / (sizeof(uint64_t) + sizeof(uint32_t)));
+        for (Reader r { bytes }; !r.done();) {
+            const BCObjectId id(r.get<uint64_t>());
+            const uint32_t iterations = r.get<uint32_t>();
+            existing(id);
+            if (iterations) trace.push_loop(id, iterations);
+            else trace.push_object(id);
+        }
+        db.apply_trace(std::move(trace));
+    }
+
+    {
+        Statement rows(db_, "SELECT object, name FROM names");
+        while (rows.step()) db.user_names[BCObjectId((uint64_t)rows.integer(0))] = rows.text(1);
+    }
+    {
+        Statement rows(db_, "SELECT module, offset, text FROM comments");
+        while (rows.step()) db.comments[{ rows.integer(0), (uint64_t)rows.integer(1) }] = rows.text(2);
+    }
+
+    return data;
+}
+
+void BCProject::set_name(BCObjectId id, const std::string& name) {
+    Statement(db_, "INSERT OR REPLACE INTO names VALUES (?, ?)").bind((int64_t)id.raw).bind(name).run();
+}
+
+void BCProject::set_comment(BCLocation location, const std::string& text) {
+    if (text.empty()) {
+        Statement(db_, "DELETE FROM comments WHERE module = ? AND offset = ?")
+            .bind(location.module).bind((int64_t)location.offset).run();
+    } else {
+        Statement(db_, "INSERT OR REPLACE INTO comments VALUES (?, ?, ?)")
+            .bind(location.module).bind((int64_t)location.offset).bind(text).run();
+    }
+}

@@ -1,6 +1,9 @@
+#pragma once
+
 #include <stdint.h>
 #include <string.h>
 #include <stdbool.h>
+#include <string>
 
 const uint64_t MOD = (1ULL << 61) - 1;
 
@@ -23,7 +26,8 @@ inline bool verify_window(const uint32_t* a, const uint32_t* b, int w) {
     return memcmp(a, b, w * sizeof(uint32_t)) == 0;
 }
 
-uint32_t file_crc32(const char* path);
+// CRC32 of the file's contents, 0 if it cannot be read
+unsigned long calculate_file_crc32(const std::string& filename);
 
 /* @brief Generate a compile time string constant hash, for switching over
  * strings

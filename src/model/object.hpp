@@ -146,6 +146,7 @@ class BCSyscall : public BCObject {
 public:
 
     uint32_t sysnum;
+    uint32_t def_id = 0;
     bc_syscall_gateway_t gateway;
     std::vector<BCSyscallArg> args;
     std::vector<BCSyscallMem> mems;
