@@ -49,7 +49,8 @@ struct BCRuleSubject {
 };
 
 struct BCRuleHit {
-    bool suspicious = false;    // "suspicious" rule, as opposed to "match"
+    bool suspicious = false;    // "suspicious" rule
+    std::string category;       // display name of a custom category. Empty for suspicious and match rules
     double weight = 0;
     std::string reason;
 };

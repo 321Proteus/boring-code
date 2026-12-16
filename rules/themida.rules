@@ -1,10 +1,12 @@
 # VM rules for the Themida / WinLicense sample. Copy to <trace file>.rules, for example
 # test.bin.rules next to test.bin. The syntax is described in src/data/builtin.rules
 
-let vm = ebp                # holds the base of the VM state in this sample
+category tvm = "Themida VM"
+let state = ebp             # holds the base of the VM state in this sample
 
-match "writes VM state: {address}"      : write [vm + *]
-match "reads bytecode"                  : read [[vm + 0x34] + *]
-match "moves the bytecode pointer"      : write [vm + 0x34]
-# Matched on the text: VM entry code computes ebp itself, so read/write can't name it "vm" there
-match "takes a lock in the VM state"    : insn "cmpxchg *[ebp*"
+tvm 0.6 "writes VM state: {address}"     : write [state + *]
+tvm 0.8 "reads bytecode"                 : read [[state + 0x34] + *]
+tvm 0.8 "moves the bytecode pointer"     : write [state + 0x34]
+
+# Matched on the text: VM entry code computes ebp itself, so read/write can't name it "state" there
+tvm 0.7 "takes a lock in the VM state"   : insn "cmpxchg *[ebp*"

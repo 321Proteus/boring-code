@@ -11,6 +11,10 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <array>
+#include <map>
+#include <set>
+#include <QSet>
+#include <vector>
 
 class FeaturedPanel : public QWidget {
     Q_OBJECT
@@ -25,17 +29,13 @@ public:
         bar->addStretch();
 
         for (int k = 0; k < (int)BCFeatureKind::Count; k++) {
-            QToolButton* b = new QToolButton(this);
-            b->setCheckable(true);
-            b->setChecked(true);
-            b->setText(feature_name((BCFeatureKind)k));
-            b->setToolTip(tooltip((BCFeatureKind)k));
-            b->setStyleSheet("QToolButton { padding: 3px 8px; border: 1px solid #aaa; border-radius: 3px; color: #777; }"
-                             "QToolButton:checked { background: #d6e6ff; border-color: #5b8fd6; color: #000; }");
-            connect(b, &QToolButton::toggled, this, &FeaturedPanel::applyFilter);
+            if ((BCFeatureKind)k == BCFeatureKind::Custom) continue;    // one button per category instead
+            QToolButton* b = makeFilter(feature_name((BCFeatureKind)k), tooltip((BCFeatureKind)k));
             filters[k] = b;
             bar->addWidget(b);
         }
+        customBar = new QHBoxLayout();
+        bar->addLayout(customBar);
         root->addLayout(bar);
 
         table = new QTableWidget(0, 7, this);
@@ -66,6 +66,24 @@ public:
 
         std::array<int, (size_t)BCFeatureKind::Count> counts{};
 
+        std::set<QString> names;
+        for (const BCFeaturedEntry& e : entries)
+            for (const BCFeature& f : e.features)
+                if (f.kind == BCFeatureKind::Custom) names.insert(QString::fromStdString(f.category));
+
+        QSet<QString> off;      // categories the user switched off stay off after a reload
+        for (const auto& [name, button] : custom) if (!button->isChecked()) off.insert(name);
+        for (const auto& [name, button] : custom) delete button;
+        custom.clear();
+        for (const QString& name : names) {
+            QToolButton* b = makeFilter(name, "Picked by the rules of this category");
+            b->setChecked(!off.contains(name));
+            customBar->addWidget(b);
+            custom.push_back({ name, b });
+        }
+
+        std::map<QString, int> custom_counts;
+
         for (int row = 0; row < (int)entries.size(); row++) {
 
             const BCFeaturedEntry& e = entries[row];
@@ -74,14 +92,17 @@ public:
 
             QStringList traits, reasons;
             for (const BCFeature& f : e.features) {
-                traits << feature_name(f.kind);
-                reasons << QString("%1: %2").arg(feature_name(f.kind), QString::fromStdString(f.reason));
-                counts[(size_t)f.kind]++;
+                const QString label = f.kind == BCFeatureKind::Custom
+                    ? QString::fromStdString(f.category) : QString(feature_name(f.kind));
+                traits << label;
+                reasons << QString("%1: %2").arg(label, QString::fromStdString(f.reason));
+                if (f.kind == BCFeatureKind::Custom) custom_counts[label]++;
+                else counts[(size_t)f.kind]++;
             }
 
             QTableWidgetItem* name = new QTableWidgetItem(QString::fromStdString(obj ? obj->name : "?"));
             name->setData(Qt::UserRole, (qulonglong)e.id.raw);
-            name->setData(Qt::UserRole + 1, e.kinds());
+            name->setData(Qt::UserRole + 1, (qulonglong)maskOf(e));
             name->setToolTip(reasons.join('\n'));
 
             table->setItem(row, 0, name);
@@ -100,7 +121,9 @@ public:
         }
 
         for (int k = 0; k < (int)BCFeatureKind::Count; k++)
-            filters[k]->setText(QString("%1 (%2)").arg(feature_name((BCFeatureKind)k)).arg(counts[k]));
+            if (filters[k]) filters[k]->setText(QString("%1 (%2)").arg(feature_name((BCFeatureKind)k)).arg(counts[k]));
+        for (const auto& [name, button] : custom)
+            button->setText(QString("%1 (%2)").arg(name).arg(custom_counts[name]));
 
         summary->setText(QString("%1 featured blocks").arg(entries.size()));
         // Keep the strategy ranking as the initial order until the user clicks a column header
@@ -114,17 +137,38 @@ signals:
 
 private slots:
     void applyFilter() {
-        uint32_t mask = 0;
+        uint64_t mask = 0;
         for (int k = 0; k < (int)BCFeatureKind::Count; k++)
-            if (filters[k]->isChecked()) mask |= 1u << k;
+            if (filters[k] && filters[k]->isChecked()) mask |= 1ull << k;
+        for (size_t i = 0; i < custom.size(); i++)
+            if (custom[i].second->isChecked()) mask |= 1ull << ((int)BCFeatureKind::Count + i);
 
         for (int row = 0; row < table->rowCount(); row++)
-            table->setRowHidden(row, !(table->item(row, 0)->data(Qt::UserRole + 1).toUInt() & mask));
+            table->setRowHidden(row, !(table->item(row, 0)->data(Qt::UserRole + 1).toULongLong() & mask));
 
         if (findPanel) findPanel->refreshSearch();  // matches in hidden rows no longer count
     }
 
 private:
+    QToolButton* makeFilter(const QString& text, const QString& tip) {
+        QToolButton* b = new QToolButton(this);
+        b->setCheckable(true);
+        b->setChecked(true);
+        b->setText(text);
+        b->setToolTip(tip);
+        b->setStyleSheet("QToolButton { padding: 3px 8px; border: 1px solid #aaa; border-radius: 3px; color: #777; }"
+                         "QToolButton:checked { background: #d6e6ff; border-color: #5b8fd6; color: #000; }");
+        connect(b, &QToolButton::toggled, this, &FeaturedPanel::applyFilter);
+        return b;
+    }
+
+    uint64_t maskOf(const BCFeaturedEntry& e) const {
+        uint64_t mask = e.kinds() & ~(1u << (int)BCFeatureKind::Custom);
+        for (size_t i = 0; i < custom.size(); i++)
+            if (e.has_category(custom[i].first.toStdString())) mask |= 1ull << ((int)BCFeatureKind::Count + i);
+        return mask;
+    }
+
     static QTableWidgetItem* number(uint32_t v) {
         QTableWidgetItem* it = new QTableWidgetItem();
         it->setData(Qt::DisplayRole, (qulonglong)v);  // numeric, so sorting is not alphabetical
@@ -148,4 +192,6 @@ private:
     QTableWidget* table;
     PanelWidget* findPanel = nullptr;
     std::array<QToolButton*, (size_t)BCFeatureKind::Count> filters{};
+    QHBoxLayout* customBar = nullptr;
+    std::vector<std::pair<QString, QToolButton*>> custom;
 };

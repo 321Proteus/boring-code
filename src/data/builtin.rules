@@ -3,6 +3,9 @@
 #   let <name> = <register or number>
 #   suspicious <weight 0..1> "reason" : <condition>      listed under Suspicious
 #   match "reason" : <condition>                          listed under Matched
+#   category <name> = "Display name"                      a custom category, for this file
+#   <name> <weight 0..1> "reason" : <condition>           listed under "Display name", with its
+#                                                         own filter in the Featured panel
 #
 # Conditions, combined with and / or / not / ( ):
 #   insn "<mnemonics> <operands>" [except "..."]   some instruction matches. Mnemonics are

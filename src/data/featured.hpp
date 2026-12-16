@@ -19,6 +19,7 @@ enum class BCFeatureKind : uint8_t {
     Repetitive,  // reappears at regular intervals (unpacking/decryption loops, dispatchers)
     Starred,     // marked by the analyst (coming soon)
     Matched,     // picked by a "match" rule
+    Custom,      // picked by a rule of a category the ruleset defines
     Count
 };
 
@@ -26,6 +27,7 @@ const char* feature_name(BCFeatureKind kind);
 
 struct BCFeature {
     BCFeatureKind kind;
+    std::string category;  // for Custom: the display name of the category
     double score;        // 0..1, relative to the other picks of the same strategy
     std::string reason;  // human readable "why"
 };
@@ -43,6 +45,11 @@ struct BCFeaturedEntry {
         for (const BCFeature& f : features) m |= 1u << (uint8_t)f.kind;
         return m;
     }
+
+    bool has_category(const std::string& name) const {
+        for (const BCFeature& f : features) if (f.kind == BCFeatureKind::Custom && f.category == name) return true;
+        return false;
+    }
 };
 
 struct BCFeaturedOptions {
@@ -53,7 +60,7 @@ struct BCFeaturedOptions {
     uint32_t repeat_min_count   = 8;    // occurrences needed to judge regularity
     double   repeat_min_gap     = 2.0;  // mean distance in trace steps (1 = back-to-back, loops handle that)
     double   repeat_max_cv      = 0.30; // max (std dev / mean) of the distances between occurrences
-    const BCRuleSet* rules      = nullptr;   // Suspicious and Matched picks. Null: the built-in rules
+    const BCRuleSet* rules      = nullptr;   // Suspicious, Matched and custom category picks. Null: the built-in rules
     BCAccessAnalyzer accesses;               // needed by read/write rules, which never match without it
 };
 

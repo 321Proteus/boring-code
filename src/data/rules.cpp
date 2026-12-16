@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 namespace {
 
@@ -396,6 +397,7 @@ void replace_all(std::string& text, const std::string& from, const std::string& 
 
 struct BCRule {
     bool suspicious = false;
+    std::string category;       // display name, for rules of a custom category
     double weight = 1.0;
     std::string reason;
     Node condition;
@@ -434,6 +436,7 @@ bool BCRuleSet::parse(const std::string& text, const std::string& source, std::s
 
     std::vector<std::unique_ptr<BCRule>> added;
     std::map<std::string, Token> constants;     // "let" is local to the file
+    std::map<std::string, std::string> categories;
     bool ok = true;
 
     std::istringstream lines(text);
@@ -449,14 +452,26 @@ bool BCRuleSet::parse(const std::string& text, const std::string& source, std::s
             if (keyword.text == "let") {
                 const Token name = parser.expect(Token::Name, "a name");
                 parser.expect("=");
+
                 const Token value = parser.next();
                 if (value.kind != Token::Number && !is_register_name(value.text))
                     throw std::runtime_error("let needs a register or a number");
                 constants[name.text] = value;
-            } else if (keyword.text == "suspicious" || keyword.text == "match") {
+
+            } else if (keyword.text == "category") {
+                const Token id = parser.expect(Token::Name, "a category name");
+                if (id.text == "let" || id.text == "category" || id.text == "suspicious" || id.text == "match")
+                    throw std::runtime_error(id.text + " is a keyword and can't name a category");
+
+                parser.expect("=");
+                categories[id.text] = parser.expect(Token::String, "a quoted display name").text;
+
+            } else if (keyword.text == "suspicious" || keyword.text == "match" || categories.count(keyword.text)) {
                 auto rule = std::make_unique<BCRule>();
                 rule->suspicious = keyword.text == "suspicious";
-                if (rule->suspicious) {
+                if (keyword.text != "suspicious" && keyword.text != "match") rule->category = categories[keyword.text];
+                
+                if (rule->suspicious || !rule->category.empty()) {
                     const std::string weight = parser.expect(Token::Number, "a weight from 0 to 1").text;
                     // Qt sets the user's locale, which may expect a decimal comma
                     std::istringstream number_text(weight);
@@ -465,12 +480,14 @@ bool BCRuleSet::parse(const std::string& text, const std::string& source, std::s
                     if (!number_text || !number_text.eof() || rule->weight < 0 || rule->weight > 1)
                         throw std::runtime_error("the weight has to be from 0 to 1");
                 }
+
                 rule->reason = parser.expect(Token::String, "a quoted reason").text;
                 parser.expect(":");
+                
                 rule->condition = parser.expression();
                 added.push_back(std::move(rule));
             } else {
-                throw std::runtime_error("a line starts with let, suspicious or match");
+                throw std::runtime_error("a line starts with let, category, suspicious, match or a category name");
             }
 
             if (!parser.done()) throw std::runtime_error("unexpected text " + parser.here());
@@ -514,7 +531,7 @@ std::vector<BCRuleHit> BCRuleSet::evaluate(const BCRuleSubject& subject) const {
         const std::size_t end = subject.code.size();
 
         auto add = [&](std::size_t position, const std::string& text) {
-            found.push_back({ position, r, { rule.suspicious, rule.weight, text } });
+            found.push_back({ position, r, { rule.suspicious, rule.category, rule.weight, text } });
         };
 
         if (matched.instructions.empty()) {
@@ -536,9 +553,9 @@ std::vector<BCRuleHit> BCRuleSet::evaluate(const BCRuleSubject& subject) const {
     });
 
     std::vector<BCRuleHit> hits;
-    std::set<std::pair<bool, std::string>> seen;
+    std::set<std::tuple<bool, std::string, std::string>> seen;
     for (const Found& f : found)
-        if (seen.insert({ f.hit.suspicious, f.hit.reason }).second) hits.push_back(f.hit);
+        if (seen.insert({ f.hit.suspicious, f.hit.category, f.hit.reason }).second) hits.push_back(f.hit);
     return hits;
 }
 

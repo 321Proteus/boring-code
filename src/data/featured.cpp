@@ -22,6 +22,7 @@ const char* feature_name(BCFeatureKind kind) {
         case BCFeatureKind::Repetitive: return "Repetitive";
         case BCFeatureKind::Starred:    return "Starred";
         case BCFeatureKind::Matched:    return "Matched";
+        case BCFeatureKind::Custom:     return "Custom";
         default:                        return "?";
     }
 }
@@ -197,6 +198,7 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
     const BCRuleSet& rules = opts.rules ? *opts.rules : builtin;
 
     std::vector<Pick> large, frequent, central, suspicious, repetitive, starred, matched;
+    std::map<std::string, std::vector<Pick>> categorized;
     std::unordered_map<BCObjectId, uint32_t> instr_counts;
 
     std::vector<CodeInfo> infos(candidates.size());
@@ -221,8 +223,14 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
                 large.push_back({ obj, (double)ci.instr_count, fmt("%u instructions", ci.instr_count) });
 
             double best = 0; std::string why, match_why; size_t n = 0;
+            struct Custom { double best = 0; size_t n = 0; std::string why; };
+            std::map<std::string, Custom> custom;
             for (const BCRuleHit& hit : ci.hits) {
-                if (hit.suspicious) {
+                if (!hit.category.empty()) {
+                    Custom& c = custom[hit.category];
+                    c.best = std::max(c.best, hit.weight);
+                    c.why += (c.n++ ? "; " : "") + hit.reason;
+                } else if (hit.suspicious) {
                     best = std::max(best, hit.weight);
                     why += (n++ ? "; " : "") + hit.reason;
                 } else {
@@ -232,6 +240,8 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
 
             if (n) suspicious.push_back({ obj, std::min(1.0, best + 0.05 * (n - 1)), why });
             if (!match_why.empty()) matched.push_back({ obj, 1.0, match_why });
+            for (auto& [name, c] : custom)
+                categorized[name].push_back({ obj, std::min(1.0, c.best + 0.05 * (c.n - 1)), c.why });
         }
 
         if (obj->usage_count.value >= opts.frequent_min_uses)
@@ -256,14 +266,15 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
 
     std::unordered_map<BCObjectId, BCFeaturedEntry> merged;
 
-    auto take = [&](std::vector<Pick>& picks, BCFeatureKind kind, size_t limit, bool normalize) {
+    auto take = [&](std::vector<Pick>& picks, BCFeatureKind kind, size_t limit, bool normalize,
+            const std::string& category = {}) {
         std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.score > b.score; });
         if (picks.size() > limit) picks.resize(limit);
         double top = picks.empty() ? 1.0 : picks.front().score;
         for (const Pick& p : picks) {
             BCFeaturedEntry& e = merged[p.obj->id];
             e.id = p.obj->id;
-            e.features.push_back({ kind, normalize && top > 0 ? p.score / top : p.score, p.reason });
+            e.features.push_back({ kind, category, normalize && top > 0 ? p.score / top : p.score, p.reason });
         }
     };
 
@@ -290,6 +301,7 @@ std::vector<BCFeaturedEntry> compute_featured(BCDatabase& db, const BCCodeProvid
     take(repetitive, BCFeatureKind::Repetitive, opts.top_per_strategy, true);
     take(starred,    BCFeatureKind::Starred,    SIZE_MAX, false);
     take(matched,    BCFeatureKind::Matched,    SIZE_MAX, false);
+    for (auto& [name, picks] : categorized) take(picks, BCFeatureKind::Custom, SIZE_MAX, false, name);
 
     std::vector<BCFeaturedEntry> out;
     out.reserve(merged.size());
