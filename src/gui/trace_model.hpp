@@ -5,6 +5,7 @@
 #include "core/object.hpp"
 #include "core/system_module.hpp"
 #include "core/view.hpp"
+#include "data/provider.hpp"
 #include <QAbstractItemModel>
 #include <QBrush>
 #include <QGuiApplication>
@@ -30,7 +31,7 @@ public:
 
     int columnCount(const QModelIndex& parent = QModelIndex()) const override {
         if (parent.isValid()) return 0;
-        return 2;
+        return 3;
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
@@ -40,6 +41,7 @@ public:
             switch (section) {
                 case 0: return "Name";      break;
                 case 1: return "Module";    break;
+                case 2: return "Segment";   break;
                 default: return {};         break;
             }
         }
@@ -57,9 +59,11 @@ public:
         if (!index.isValid()) return {};
 
         if (is_collapsed(index.row())) {
-            if (role == Qt::DisplayRole)
-                return index.column() == 0 ? QString("... (+%1)").arg(rows[index.row()].count)
-                                           : summary(index.row());
+            if (role == Qt::DisplayRole) {
+                if (index.column() == 0) return QString("... (+%1)").arg(rows[index.row()].count);
+                if (index.column() == 1) return summary(index.row());
+                return {};
+            }
             if (role == Qt::ForegroundRole) return QBrush(QColor(130, 130, 130));
             if (role == Qt::ToolTipRole) return "Library code. Double-click to show it";
             return {};
@@ -83,6 +87,7 @@ public:
                 // else return QString::fromStdString(db->store.get_module_for_obj(*obj)->name);
                 else return QString("%1/%2/%3").arg(id.index()).arg((uint8_t)id.type()).arg(mod == nullptr ? "NULL" : mod->name);
             }
+            else if (index.column() == 2) return segment(*obj);
         }
         if (id.type() == BCObjectType::Exception) {
             if (role == Qt::BackgroundRole) return QBrush(QColor(185, 40, 40));
@@ -118,6 +123,12 @@ public:
             }
         }
         return false;
+    }
+
+    void setProviders(const BCCodeProviderRegistry* registry) {
+        beginResetModel();
+        providers = registry;
+        endResetModel();
     }
 
     // Library code (system modules) is replaced by one "... (+N)" row per run of steps.
@@ -193,6 +204,16 @@ private:
         return library;
     }
 
+    QString segment(const BCObject& object) const {
+        if (!providers) return {};
+
+        const std::vector<BCAddr> addrs = object.get_code_addrs();
+        if (addrs.empty()) return {};
+
+        const BCCodeProvider* provider = providers->find(addrs.front());
+        return provider ? QString::fromStdString(provider->section_name(addrs.front())) : QString();
+    }
+
     void build_rows() {
         rows.clear();
         summaries.clear();
@@ -252,6 +273,7 @@ private:
     }
 
     BCDatabase* db;
+    const BCCodeProviderRegistry* providers = nullptr;
     bool hide_libraries = false;
     std::vector<Row> rows;                              // only when hiding libraries
     std::unordered_set<uint64_t> expanded;              // first steps of the runs shown in full

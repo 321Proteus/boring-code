@@ -36,6 +36,12 @@ struct BCFileSection {
     uint32_t virtual_size;
 };
 
+struct BCNamedSection {
+    uint64_t rva;
+    uint64_t size;      // in memory
+    std::string name;
+};
+
 struct BCSymbol {
     uint64_t rva;
     std::string name;
@@ -46,6 +52,8 @@ private:
 
     std::vector<BCSymbol> symbols;
     std::vector<BCFileSection> sections;
+    // Kept apart from sections: it also has the ones with no bytes in the file
+    std::vector<BCNamedSection> names;
     std::shared_ptr<MappedFile> file;
     csh handle = 0;
     BCAddr image_base;
@@ -226,6 +234,41 @@ private:
         finish_symbols();
     }
 
+    void parse_elf_section_names(bool is_be) {
+
+        const uint8_t* base = file->data();
+        size_t fsize = file->size();
+        if (fsize < (is_x64 ? 0x40u : 0x34u)) return;
+
+        uint64_t shoff = is_x64 ? read<uint64_t>(base + 0x28, is_be) : read<uint32_t>(base + 0x20, is_be);
+        uint16_t shentsize = read<uint16_t>(base + (is_x64 ? 0x3A : 0x2E), is_be);
+        uint16_t shnum     = read<uint16_t>(base + (is_x64 ? 0x3C : 0x30), is_be);
+        uint16_t shstrndx  = read<uint16_t>(base + (is_x64 ? 0x3E : 0x32), is_be);
+        if (!shoff || shentsize < (is_x64 ? 0x40 : 0x28) || shstrndx >= shnum
+            || shoff > fsize || (uint64_t)shnum * shentsize > fsize - shoff) return;
+
+        auto shdr = [&](uint32_t i) { return base + shoff + (uint64_t)i * shentsize; };
+
+        const uint8_t* strsh = shdr(shstrndx);
+        uint64_t stroff = is_x64 ? read<uint64_t>(strsh + 0x18, is_be) : read<uint32_t>(strsh + 0x10, is_be);
+        uint64_t strsize = is_x64 ? read<uint64_t>(strsh + 0x20, is_be) : read<uint32_t>(strsh + 0x14, is_be);
+        if (stroff > fsize || strsize > fsize - stroff) return;
+
+        for (uint16_t i=0;i<shnum;i++) {
+            const uint8_t* sh = shdr(i);
+            uint32_t name_off = read<uint32_t>(sh, is_be);
+            uint32_t type = read<uint32_t>(sh + 4, is_be);
+            uint64_t flags = is_x64 ? read<uint64_t>(sh + 8, is_be) : read<uint32_t>(sh + 8, is_be);
+            uint64_t addr = is_x64 ? read<uint64_t>(sh + 0x10, is_be) : read<uint32_t>(sh + 0x0C, is_be);
+            uint64_t size = is_x64 ? read<uint64_t>(sh + 0x20, is_be) : read<uint32_t>(sh + 0x14, is_be);
+
+            if (!(flags & 0x2) || ((flags & 0x400) && type == 8) || name_off >= strsize) continue;
+
+            std::string name;
+            if (read_cstr(base + stroff + name_off, name)) names.push_back({ addr, size, name });
+        }
+    }
+
     void sort_finish_parse() {
 
         if (sections.empty()) {
@@ -291,6 +334,11 @@ public:
             memcpy(&section.offset,         s + 20, 4);  // PointerToRawData
 
             if (section.raw_size != 0) sections.push_back(section);
+
+            // Not zero-terminated when all 8 bytes are used
+            const char* name = reinterpret_cast<const char*>(s);
+            names.push_back({ section.va, section.virtual_size ? section.virtual_size : section.raw_size,
+                std::string(name, strnlen(name, 8)) });
         
         }
 
@@ -343,6 +391,7 @@ public:
 
         sort_finish_parse();
         parse_elf_symbols(is_be);
+        parse_elf_section_names(is_be);
 
     }
 
@@ -448,6 +497,16 @@ public:
 
         return v;
 
+    }
+
+    std::string section_name(BCAddr va) const override {
+        if (va < start) return {};
+        uint64_t rva = va - start;
+
+        for (const BCNamedSection& sec : names)
+            if (rva >= sec.rva && rva - sec.rva < sec.size) return sec.name;
+
+        return {};
     }
 
     bool resolve_symbol(BCAddr va, std::string& name, uint64_t& offset) const override {

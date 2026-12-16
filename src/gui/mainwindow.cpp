@@ -415,8 +415,11 @@ void MainWindow::loadTraceAsync(QString path) {
             ui->ProgressText->setText("Idle");
 
             session.trace_view->show_trace(session.database.get());
-            if (libraries_box->isChecked())
-                if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) model->setHideLibraries(true);
+            if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) {
+                model->setProviders(session.provider_registry.get());
+                if (libraries_box->isChecked()) model->setHideLibraries(true);
+            }
+            
             featured_panel->setEntries(*session.database, session.featured);
             address_panel->setDatabase(*session.database, session.provider_registry.get());
             connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,

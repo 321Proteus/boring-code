@@ -33,6 +33,10 @@ public:
     virtual bool resolve_symbol(BCAddr va, std::string& name, uint64_t& offset) const {
         return false;
     }
+    // Name of the file's section (".text", "UPX0") that va lies in
+    virtual std::string section_name(BCAddr va) const {
+        return {};
+    }
     virtual ~BCCodeProvider() = default;
 
 };
