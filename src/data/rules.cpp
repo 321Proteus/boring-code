@@ -27,7 +27,7 @@ struct InstructionPattern {
 };
 
 struct Node {
-    enum Kind { And, Or, Not, Insn, Last, Read, Write, NextSyscall, NextExport, UserCode, Compare };
+    enum Kind { And, Or, Not, Insn, Last, Read, Write, NextSyscall, NextExport, UserCode, Mapped, Compare };
     Kind kind;
     std::vector<Node> children;
     InstructionPattern pattern, except;
@@ -159,6 +159,7 @@ bool evaluate_node(const Node& node, const BCRuleSubject& subject, Matches& foun
         case Node::NextSyscall: return !subject.next_syscall.empty();
         case Node::NextExport:  return !subject.next_export.empty();
         case Node::UserCode:    return subject.user_code;
+        case Node::Mapped:      return subject.mapped;
         case Node::Compare: {
             const uint64_t value = node.field == "uses" ? subject.uses
                 : node.field == "size" ? subject.code.size() : subject.degree;
@@ -310,6 +311,7 @@ private:
             return node;
         }
         if (word.text == "user") return Node { Node::UserCode };
+        if (word.text == "mapped") return Node { Node::Mapped };
         if (word.text == "next") {
             if (accept("syscall")) return Node { Node::NextSyscall };
             if (accept("export")) return Node { Node::NextExport };

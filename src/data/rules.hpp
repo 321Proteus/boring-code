@@ -45,6 +45,7 @@ struct BCRuleSubject {
     uint64_t uses = 0;
     uint64_t degree = 0;                        // predecessors + successors
     bool user_code = true;                      // false for system libraries and the tracer
+    bool mapped = false;                        // in a library the program mapped from disk itself
 };
 
 struct BCRuleHit {

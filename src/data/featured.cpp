@@ -4,7 +4,6 @@
 #include "data/provider.hpp"
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -69,6 +68,7 @@ CodeInfo scan_code(const BCObject& obj, const BCCodeProviderRegistry& registry, 
 
     const BCModule* module = addrs.empty() ? nullptr : store.get_module_by_addr(addrs.back());
     subject.user_code = !module || !is_system_module(*module);
+    subject.mapped = module && module->mapped;
 
     subject.uses = obj.usage_count.value;
     subject.degree = obj.prevs.size() + obj.nexts.size();

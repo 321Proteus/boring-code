@@ -14,6 +14,7 @@
 #                                                  [ ] for loaded values, * for anything else
 #   next syscall   next export                     what runs after it
 #   user                                           not in a system library or the tracer
+#   mapped                                         in a library the program mapped from disk itself
 #   uses > 100   size >= 50   degree == 1          executions, instructions, neighbours
 #
 # Suspicious rules apply to user code only: system libraries read the PEB, call
@@ -36,4 +37,5 @@ suspicious 0.9 "reads the WoW64 gate pointer (fs:[0xc0])"     : insn "* *fs:[0xc
 suspicious 0.5 "reads the PEB (module walk / anti-debug)"     : (insn "* *fs:[0x30]*" or insn "* *gs:[0x60]*") and user
 
 suspicious 0.8 "computed {mnemonic} {operands} into {export}" : last "call|jmp <reg>" and next export and user
+suspicious 0.9 "runs a library it mapped from disk itself (hook evasion)" : mapped
 suspicious 0.4 "followed by syscall {syscall}"                : next syscall and user
