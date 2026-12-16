@@ -1,5 +1,6 @@
 #include "data/featured.hpp"
 #include "core/database.hpp"
+#include "core/system_module.hpp"
 #include "data/provider.hpp"
 #include <algorithm>
 #include <atomic>
@@ -33,20 +34,6 @@ std::string fmt(const char* f, Args... args) {
     char buf[256];
     snprintf(buf, sizeof(buf), f, args...);
     return buf;
-}
-
-// Windows or Linux system libraries, and the tracer's own modules
-bool is_system_module(const BCModule& module) {
-    std::string path = module.path;
-    for (char& c : path) c = c == '\\' ? '/' : (char)std::tolower((unsigned char)c);
-
-    if (path.size() > 1 && path[1] == ':') path.erase(0, 2);
-    for (const char* directory : { "/windows/", "/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "[vdso]" })
-        if (path.rfind(directory, 0) == 0) return true;
-
-    for (const char* tracer : { "boringtool", "dynamorio", "/drmemory/", "/drio/" })
-        if (path.find(tracer) != std::string::npos) return true;
-    return false;
 }
 
 struct CodeInfo {
