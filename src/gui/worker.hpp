@@ -1,7 +1,7 @@
 #pragma once
 
 #include "view.hpp"
-#include "data/session.hpp"
+#include "project/session.hpp"
 #include <QObject>
 #include <atomic>
 #include <iostream>

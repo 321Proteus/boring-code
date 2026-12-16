@@ -12,7 +12,6 @@ set(TOOL_SOURCES
     main.c main.h
     record.c record.h
     syscall.c syscall.h
-    counter.h
 )
 
 add_library(boringtool SHARED ${TOOL_SOURCES})
@@ -31,7 +30,7 @@ cmake_path(APPEND DR_EXT "ext")
 
 target_include_directories(boringtool PRIVATE ${DR_EXT}/include)
 target_include_directories(boringtool PRIVATE ${DrMemoryFramework_DIR}/include)
-target_link_libraries(boringtool drmgr drreg drx drsyscall ZLIB::ZLIB BoringCodeCore)
+target_link_libraries(boringtool drmgr drreg drx drsyscall ZLIB::ZLIB BoringCodeFormat)
 
 configure_DynamoRIO_client(boringtool)
 

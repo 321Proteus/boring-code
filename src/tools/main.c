@@ -14,7 +14,7 @@
 #include "dr_tools.h"
 #include "drmgr.h"
 #include "main.h"
-#include "core/format.h"
+#include "format/format.h"
 #include "record.h"
 #include "drsyscall.h"
 #include "syscall.h"

@@ -1,8 +1,8 @@
 #pragma once
 
-#include "core/database.hpp"
-#include "core/object.hpp"
-#include "core/view.hpp"
+#include "model/database.hpp"
+#include "model/object.hpp"
+#include "model/view.hpp"
 
 class ConsoleViewModel :
     public BCTraceViewModel,

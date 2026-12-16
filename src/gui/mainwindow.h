@@ -5,8 +5,8 @@
 #include "gui/address_panel.hpp"
 #include "view.hpp"
 #include "worker.hpp"
-#include "data/session.hpp"
-#include "analysis/simplifier.hpp"
+#include "project/session.hpp"
+#include "analysis/simplify/simplifier.hpp"
 #include <QCheckBox>
 #include <QListWidgetItem>
 #include <QMainWindow>

@@ -1,4 +1,4 @@
-#include "data/session.hpp"
+#include "project/session.hpp"
 #include "mainwindow.h"
 #include <QApplication>
 #include <QLocale>

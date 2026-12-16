@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <zlib.h>
-#include "counter.h"
-#include "core/format.h"
+#include "format/counter.h"
+#include "format/format.h"
 #include "drvector.h"
 #include "drx.h"
 

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/database.hpp"
-#include "data/lookup.hpp"
+#include "model/database.hpp"
+#include "analysis/lookup.hpp"
 #include "panel.hpp"
 #include <QHBoxLayout>
 #include <QHeaderView>

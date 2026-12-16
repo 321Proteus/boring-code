@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/database.hpp"
-#include "data/featured.hpp"
+#include "model/database.hpp"
+#include "analysis/featured.hpp"
 #include "panel.hpp"
 #include <QWidget>
 #include <QTableWidget>

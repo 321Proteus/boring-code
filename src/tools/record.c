@@ -1,7 +1,7 @@
 #include "record.h"
 #include "dr_ir_opnd.h"
 #include "main.h"
-#include "core/format.h"
+#include "format/format.h"
 #include "dr_ir_macros.h"
 #include "dr_ir_macros_x86.h"
 #include "dr_ir_utils.h"

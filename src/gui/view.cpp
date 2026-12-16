@@ -1,5 +1,5 @@
 #include "view.hpp"
-#include "core/object.hpp"
+#include "model/object.hpp"
 #include "number.hpp"
 #include "trace_model.hpp"
 #include <cstdint>

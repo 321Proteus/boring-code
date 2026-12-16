@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/view.hpp"
+#include "model/view.hpp"
 #include <QTableView>
 #include <QTreeWidget>
 #include <QProgressBar>

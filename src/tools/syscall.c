@@ -1,5 +1,5 @@
 #include <string.h>
-#include "core/format.h"
+#include "format/format.h"
 #include "drsyscall.h"
 #include "drvector.h"
 #include "main.h"

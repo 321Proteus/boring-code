@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 #include "commands.hpp"
-#include "data/session.hpp"
+#include "project/session.hpp"
 #include "view.hpp"
 
 int main(int argc, char* argv[]) {

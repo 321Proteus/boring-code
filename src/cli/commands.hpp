@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/database.hpp"
+#include "model/database.hpp"
 #include <cstddef>
 #include <iostream>
 #include <any>
@@ -11,11 +11,11 @@
 #include <utility>
 #include <variant>
 #include <vector>
-#include "core/loader.hpp"
-#include "core/object.hpp"
-#include "data/session.hpp"
-#include "data/lookup.hpp"
-#include "core/overload.hpp"
+#include "util/file_type.hpp"
+#include "model/object.hpp"
+#include "project/session.hpp"
+#include "analysis/lookup.hpp"
+#include "util/overload.hpp"
 
 struct CommandArgs {
     std::string main_arg;

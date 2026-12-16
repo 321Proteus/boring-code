@@ -1,7 +1,7 @@
 #include <algorithm>
 #include "view.hpp"
-#include "core/object.hpp"
-#include "core/view.hpp"
+#include "model/object.hpp"
+#include "model/view.hpp"
 #include <iostream>
 
 void display_object_info(const BCObject& object) {

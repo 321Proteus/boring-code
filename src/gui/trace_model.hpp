@@ -1,11 +1,11 @@
 #pragma once
 
-#include "core/database.hpp"
-#include "core/loader.hpp"
-#include "core/object.hpp"
-#include "core/system_module.hpp"
-#include "core/view.hpp"
-#include "data/provider.hpp"
+#include "model/database.hpp"
+#include "model/trace.hpp"
+#include "model/object.hpp"
+#include "model/system_module.hpp"
+#include "model/view.hpp"
+#include "binary/provider.hpp"
 #include <QAbstractItemModel>
 #include <QBrush>
 #include <QGuiApplication>
