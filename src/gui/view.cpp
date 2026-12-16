@@ -180,7 +180,8 @@ void QtViewModel::show_details(const BCLoop& loop) const {
     body_widget->takeChildren();
 
     QList<QTreeWidgetItem *> body;
-    for (const BCObject* m : loop.body) {
+    for (size_t i = 0; i < loop.body.size(); i++) {
+        const BCObject* m = loop.body[i];
 
         QTreeWidgetItem* el = new QTreeWidgetItem();
 
@@ -189,7 +190,9 @@ void QtViewModel::show_details(const BCLoop& loop) const {
         font.setUnderline(true);
         el->setFont(0, font);
 
-        el->setText(0, QString::fromStdString(m->name));
+        QString name = QString::fromStdString(m->name);
+        if (loop.body_iterations[i]) name += QString(" (x%1)").arg(loop.body_iterations[i]);
+        el->setText(0, name);
         body.append(el);
         el->setData(0, Qt::UserRole, QVariant::fromValue(m->id));
     }
