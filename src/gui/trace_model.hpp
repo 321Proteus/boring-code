@@ -12,6 +12,7 @@
 #include <QColor>
 #include <QCursor>
 #include <algorithm>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -116,14 +117,16 @@ public:
             
             BCObject* obj = db->store.get(id);
 
-            if (obj) {
-                db->store.rename(id, value.toString().toStdString());
+            if (obj && rename && rename(id, value.toString().toStdString())) {
                 emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole});
                 return true;
             }
         }
         return false;
     }
+
+    // Renaming goes through the owner of the session, which also saves it. False refuses the name
+    std::function<bool(BCObjectId, const std::string&)> rename;
 
     void setProviders(const BCCodeProviderRegistry* registry) {
         beginResetModel();

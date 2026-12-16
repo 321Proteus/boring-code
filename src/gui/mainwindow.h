@@ -31,6 +31,10 @@ private:
     void setupShortcuts();
     void updateCodeView();
     void startSimplifying();
+    void setupMenu();
+    void saveProject();
+    void openFile(const QString& path);
+    void commentOn(QListWidgetItem* item);
     void showSimplified(const BCSimplified& result, const QStringList& notes);
     void toggleDetails(QListWidgetItem* item);
 
@@ -64,5 +68,6 @@ private:
     std::shared_ptr<BCSimplified> simplified;     // what the code view shows, if anything
     QThread* simplify_thread = nullptr;
     bool selection_changed = false;
+    QAction* save_action = nullptr;
 };
 #endif // MAINWINDOW_H

@@ -18,6 +18,10 @@
 #include <QHBoxLayout>
 #include <QMimeData>
 #include <QDropEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QMenu>
 #include <QThread>
 #include <QElapsedTimer>
 #include <QItemSelectionModel>
@@ -34,6 +38,8 @@
 #include <vector>
 #include "panel.hpp"
 #include "view_actions.hpp"
+
+static constexpr int ADDRESS_ROLE = Qt::UserRole + 2;    // the instruction a code line shows
 
 MainWindow::MainWindow(Session& sess, QWidget *parent)
     : QMainWindow(parent), session(sess)
@@ -56,6 +62,16 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     setAcceptDrops(true);
 
     setupShortcuts();
+    setupMenu();
+
+    ui->CodeView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(ui->CodeView, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        QListWidgetItem* item = ui->CodeView->itemAt(pos);
+        if (!item || !item->data(ADDRESS_ROLE).isValid()) return;
+        QMenu menu(this);
+        connect(menu.addAction("Comment..."), &QAction::triggered, this, [this, item]() { commentOn(item); });
+        menu.exec(ui->CodeView->viewport()->mapToGlobal(pos));
+    });
 
     QtUI qtui {
         ui->TraceView,
@@ -126,6 +142,81 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
 
 }
 
+void MainWindow::setupMenu() {
+
+    QMenu* file = ui->menubar->addMenu("&File");
+
+    QAction* open = file->addAction("&Open...");
+    open->setShortcut(QKeySequence::Open);
+    connect(open, &QAction::triggered, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(this, "Open a trace or a project", {},
+            "Traces and projects (*.bin *.bcproj);;All files (*)");
+        if (!path.isEmpty()) openFile(path);
+    });
+
+    save_action = file->addAction("&Save as project...");
+    save_action->setShortcut(QKeySequence::Save);
+    save_action->setEnabled(false);
+    connect(save_action, &QAction::triggered, this, &MainWindow::saveProject);
+}
+
+void MainWindow::saveProject() {
+
+    QString path = QFileDialog::getSaveFileName(this, "Save as project", {}, "BoringCode projects (*.bcproj)");
+    if (path.isEmpty()) return;
+    if (!path.endsWith(".bcproj")) path += ".bcproj";
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString error;
+    try {
+        session.save_project(path.toStdString());
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    QApplication::restoreOverrideCursor();
+
+    if (error.isEmpty()) setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
+    else session.status_view->show_error(error.toStdString());
+}
+
+void MainWindow::commentOn(QListWidgetItem* item) {
+
+    const BCAddr address = item->data(ADDRESS_ROLE).toULongLong();
+
+    bool accepted = false;
+    const QString text = QInputDialog::getText(this, "Comment",
+        QString("Comment at %1 (leave empty to remove)").arg(QString::fromStdString(to_hex(address))),
+        QLineEdit::Normal, QString::fromStdString(session.database->comment_at(address)), &accepted);
+    if (!accepted) return;
+
+    try {
+        session.set_comment(address, text.trimmed().toStdString());
+    } catch (const std::exception& e) {
+        session.status_view->show_error(e.what());
+    }
+    updateCodeView();
+}
+
+void MainWindow::openFile(const QString& path) {
+
+    switch (detect_type(path.toStdString())) {
+
+        case BCFileType::BCTRACE:
+        case BCFileType::BCPROJECT:
+            loadTraceAsync(path);
+            break;
+
+        case BCFileType::UNKNOWN:
+            session.status_view->show_error("The provided file is not a valid BoringCode trace or project!");
+            break;
+
+        default:
+            session.status_view->show_error("TODO: Pending reimplementation");
+            break;
+
+    }
+}
+
 void MainWindow::setupShortcuts() {
     ViewActions::installCopy(this);  // Ctrl+C for whichever item view has focus
 }
@@ -148,23 +239,7 @@ void MainWindow::dropEvent(QDropEvent* event) {
     QString path = urls.first().toLocalFile();
     if (path.isEmpty()) return;
     
-    BCFileType type = detect_type(path.toStdString());
-    
-    switch (type) {
-
-        case BCFileType::BCTRACE:
-            loadTraceAsync(path);
-            break;
-
-        case BCFileType::UNKNOWN:
-            session.status_view->show_error("The provided file is not a valid BoringCode trace!");
-            break;
-            
-        default:
-            session.status_view->show_error("TODO: Pending reimplementation");
-            break;
-
-    }
+    openFile(path);
 
 }
 
@@ -228,11 +303,16 @@ void MainWindow::updateCodeView() {
         return;
     }
 
-    QStringList code;
-    for (const auto& bb : selection.path)
-        for (const BCInstruction& in : bb)
-            code.append(QString("%1\t%2\t%3").arg(to_hex(in.va), in.mnemonic, in.op_str));
-    ui->CodeView->addItems(code);
+    for (const auto& bb : selection.path) {
+        for (const BCInstruction& in : bb) {
+            QString line = QString("%1\t%2\t%3").arg(to_hex(in.va), in.mnemonic, in.op_str);
+            const std::string comment = db->comment_at(in.va);
+            if (!comment.empty()) line += "\t; " + QString::fromStdString(comment);
+
+            QListWidgetItem* item = new QListWidgetItem(line, ui->CodeView);
+            item->setData(ADDRESS_ROLE, (qulonglong)in.va);
+        }
+    }
 
 }
 
@@ -398,6 +478,9 @@ void MainWindow::loadTraceAsync(QString path) {
             view->show_error(message.toStdString());
         });
 
+    // The session is being replaced while the worker runs
+    save_action->setEnabled(false);
+
     worker_thread = new QThread;
     worker_thread->setStackSize(64 * 1024 * 1024);      // rules may run the simplifier here
     worker = new BCWorker(session, path, proxy);
@@ -407,8 +490,16 @@ void MainWindow::loadTraceAsync(QString path) {
         worker, &BCWorker::load_trace);
 
 
+    connect(worker, &BCWorker::failed,
+        worker_thread, [this]() {
+            ui->ProgressBar->setValue(0);
+            ui->ProgressText->setText("Idle");
+            save_action->setEnabled(session.database != nullptr);
+            worker_thread->quit();
+        });
+
     connect(worker, &BCWorker::finished,
-        worker_thread, [this, timer]() {
+        worker_thread, [this, timer, path]() {
 
             std::cout << "Worker thread quit peacefully after " << timer.elapsed() << " miliseconds" << std::endl;
             ui->ProgressBar->setValue(0);
@@ -417,9 +508,23 @@ void MainWindow::loadTraceAsync(QString path) {
             session.trace_view->show_trace(session.database.get());
             if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) {
                 model->setProviders(session.provider_registry.get());
+                model->rename = [this](BCObjectId id, const std::string& name) {
+                    try {
+                        if (session.rename(id, name)) {
+                            featured_panel->setEntries(*session.database, session.featured);
+                            return true;
+                        }
+                        session.status_view->show_error("The name is empty or already taken");
+                    } catch (const std::exception& e) {
+                        session.status_view->show_error(e.what());
+                    }
+                    return false;
+                };
                 if (libraries_box->isChecked()) model->setHideLibraries(true);
             }
             
+            save_action->setEnabled(true);
+            setWindowTitle(session.project ? "BoringCode - " + QFileInfo(path).fileName() : QString("BoringCode"));
             featured_panel->setEntries(*session.database, session.featured);
             address_panel->setDatabase(*session.database, session.provider_registry.get());
             connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,

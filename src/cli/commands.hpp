@@ -92,6 +92,15 @@ public:
         }
         obj->dispatch_details(*sess.details_view);
 
+        for (const BCAddr address : obj->get_code_addrs()) {
+            BCCodeProvider* prov = sess.provider_registry->find(address);
+            if (!prov) continue;
+            for (const BCInstruction& in : prov->get_bb(address)) {
+                const std::string comment = db->comment_at(in.va);
+                if (!comment.empty()) std::cout << "Comment at " << to_hex(in.va) << ": " << comment << '\n';
+            }
+        }
+
         return 0x0;
     }
 
@@ -144,6 +153,148 @@ public:
 
     const std::string helpText = "Find the basic block, block and loops that addresses belong to";
 
+};
+
+inline std::string trimmed(const std::string& text) {
+    const size_t from = text.find_first_not_of(" \t\r");
+    if (from == std::string::npos) return {};
+
+    return text.substr(from, text.find_last_not_of(" \t\r") - from + 1);
+}
+
+inline std::pair<std::string, std::string> split_first(const std::string& text) {
+    const std::string all = trimmed(text);
+    const size_t space = all.find_first_of(" \t");
+    if (space == std::string::npos) return { all, {} };
+    
+    return { all.substr(0, space), trimmed(all.substr(space)) };
+}
+
+class ProjectCommand : public Command {
+public:
+
+    explicit ProjectCommand(bool save) : save(save) {}
+
+    int exec(const CommandArgs& args, Session& sess) override {
+
+        const std::string path = trimmed(args.raw);
+        if (path.empty()) {
+            std::cerr << "No path has been provided!" << std::endl;
+            return 0x1;
+        }
+        if (save && !sess.database) {
+            std::cerr << "No database loaded!" << std::endl;
+            return 0x3;
+        }
+
+        try {
+            if (save) sess.save_project(path);
+            else sess.open_project(path);
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+
+        sess.set("db_loaded", 1);
+        std::cout << '\n' << (save ? "Saved " : "Opened ") << path << std::endl;
+        return 0x0;
+    }
+
+    std::any output() const override {
+        return NULL;
+    }
+
+    const std::string helpText = "Save the loaded trace as a project, or reopen one";
+
+private:
+    const bool save;
+};
+
+class RenameCommand : public Command {
+public:
+
+    int exec(const CommandArgs& args, Session& sess) override {
+
+        if (!sess.has("db_loaded")) {
+            std::cerr << "No database loaded!" << std::endl;
+            return 0x3;
+        }
+
+        const auto [old_name, new_name] = split_first(args.raw);
+        BCObject* obj = sess.database->store.get_by_name(old_name);
+        if (!obj) {
+            std::cerr << "Object not found!" << std::endl;
+            return 0x4;
+        }
+
+        try {
+            if (!sess.rename(obj->id, new_name)) {
+                std::cerr << "The new name is empty or already taken!" << std::endl;
+                return 0x9;
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+
+        return 0x0;
+    }
+
+    std::any output() const override {
+        return NULL;
+    }
+
+    const std::string helpText = "Rename an object: rename <name> <new name>";
+
+};
+
+class CommentCommand : public Command {
+public:
+
+    explicit CommentCommand(bool remove) : remove(remove) {}
+
+    int exec(const CommandArgs& args, Session& sess) override {
+
+        if (!sess.has("db_loaded")) {
+            std::cerr << "No database loaded!" << std::endl;
+            return 0x3;
+        }
+
+        const auto [where, text] = split_first(args.raw);
+        BCAddr address;
+        try {
+            size_t used = 0;
+            address = std::stoull(where, &used, 16);
+            if (used != where.size()) throw std::invalid_argument(where);
+        } catch (const std::logic_error&) {
+            std::cerr << "No address has been provided!" << std::endl;
+            return 0x1;
+        }
+
+        if (!remove && text.empty()) {
+            const std::string comment = sess.database->comment_at(address);
+            std::cout << (comment.empty() ? "No comment" : comment) << '\n';
+            return 0x0;
+        }
+
+        try {
+            sess.set_comment(address, remove ? "" : text);
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+
+        return 0x0;
+    }
+
+    std::any output() const override {
+        return NULL;
+    }
+
+    const std::string helpText = "Comment on an address: comment <address> [text], uncomment <address>";
+
+private:
+    const bool remove;
 };
 
 class ClearCommand : public Command {
@@ -220,17 +371,24 @@ public:
 
 const std::map<std::string, std::string> short_names = {
     { "lt", "loadtrace" },
-    { "lb", "loadbinary" },
     { "c", "clear" },
     { "b", "block" },
     { "a", "address" },
-    { "s", "save" },
+    { "s", "saveproject" },
+    { "o", "openproject" },
+    { "rn", "rename" },
+    { "cm", "comment" },
     { "tr", "trace" }
     // { "h", "help" }
 };
 
 const std::map<std::string, std::shared_ptr<Command>> commands = {
     { "loadtrace", std::make_shared<LoadTraceCommand>() },
+    { "saveproject", std::make_shared<ProjectCommand>(true) },
+    { "openproject", std::make_shared<ProjectCommand>(false) },
+    { "rename", std::make_shared<RenameCommand>() },
+    { "comment", std::make_shared<CommentCommand>(false) },
+    { "uncomment", std::make_shared<CommentCommand>(true) },
     { "clear", std::make_shared<ClearCommand>() },
     { "block", std::make_shared<BlockDetailsCommand>() },
     { "address", std::make_shared<AddressCommand>() },
