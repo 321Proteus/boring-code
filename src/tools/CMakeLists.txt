@@ -39,3 +39,7 @@ use_DynamoRIO_extension(boringtool drmgr)
 use_DynamoRIO_extension(boringtool drreg)
 use_DynamoRIO_extension(boringtool drx)
 use_DynamoRIO_extension(boringtool drsyscall)
+
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    add_subdirectory(experimental)
+endif()
