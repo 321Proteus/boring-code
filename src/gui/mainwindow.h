@@ -59,6 +59,7 @@ private:
     };
     QCheckBox* simplify_box = nullptr;
     QCheckBox* flags_box = nullptr;
+    QCheckBox* libraries_box = nullptr;
     CodeSelection selection;
     std::shared_ptr<BCSimplified> simplified;     // what the code view shows, if anything
     QThread* simplify_thread = nullptr;

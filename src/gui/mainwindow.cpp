@@ -11,6 +11,7 @@
 #include <capstone/capstone.h>
 #include "view.hpp"
 #include "worker.hpp"
+#include "trace_model.hpp"
 #include "data/session.hpp"
 #include "core/view.hpp"
 #include <QDragEnterEvent>
@@ -84,6 +85,9 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     QHBoxLayout* toggles = new QHBoxLayout;
     toggles->addWidget(simplify_box);
     toggles->addWidget(flags_box);
+    libraries_box = new QCheckBox("Hide library code", this);
+    libraries_box->setToolTip("Replace system library code in the trace with \"... (+N)\" rows");
+    toggles->addWidget(libraries_box);
     toggles->addStretch();
     ui->leftLayout->insertLayout(0, toggles);
     
@@ -93,6 +97,12 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
         if (simplified) showSimplified(*simplified, selection.notes);
     });
     connect(ui->CodeView, &QListWidget::itemDoubleClicked, this, &MainWindow::toggleDetails);
+    connect(libraries_box, &QCheckBox::toggled, this, [this](bool hide) {
+        if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) model->setHideLibraries(hide);
+    });
+    connect(ui->TraceView, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) model->expand(index.row());
+    });
 
     ui->TraceView->horizontalHeader()->setVisible(true);
 
@@ -405,6 +415,8 @@ void MainWindow::loadTraceAsync(QString path) {
             ui->ProgressText->setText("Idle");
 
             session.trace_view->show_trace(session.database.get());
+            if (libraries_box->isChecked())
+                if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) model->setHideLibraries(true);
             featured_panel->setEntries(*session.database, session.featured);
             address_panel->setDatabase(*session.database, session.provider_registry.get());
             connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,
@@ -450,7 +462,10 @@ void MainWindow::jumpToObject(quint64 rawId) {
     }
 
     if (found >= 0) {
-        const size_t row = found;
+        // With library code hidden, the step may sit in a collapsed run, which then opens
+        int shown = found;
+        if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) shown = model->rowForStep(found);
+        const size_t row = shown;
 
         ui->tabWidget->setCurrentIndex(0);
         QModelIndex idx = ui->TraceView->model()->index((int)row, 0);
