@@ -16,6 +16,9 @@ struct QtUI {
     QLabel* progress_text;
 };
 
+constexpr int PREDECESSOR_ROLE = Qt::UserRole + 10;
+constexpr int SUCCESSOR_ROLE = Qt::UserRole + 11;
+
 class QtViewModel :
     public BCTraceViewModel,
     public BCDetailsViewModel,

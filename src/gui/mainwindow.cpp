@@ -130,6 +130,16 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
         if (simplified) showSimplified(*simplified, selection.notes);
     });
     connect(ui->CodeView, &QListWidget::itemDoubleClicked, this, &MainWindow::toggleDetails);
+    
+    connect(ui->DetailsView, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
+        const QVariant before = item->data(0, PREDECESSOR_ROLE), after = item->data(0, SUCCESSOR_ROLE);
+        if (!before.isValid() && !after.isValid()) return;
+        const bool predecessor = before.isValid();
+        const quint64 id = (predecessor ? before : after).toULongLong();
+        // later, as selecting the step rebuilds the tree the click came from
+        QTimer::singleShot(0, this, [this, id, predecessor]() { jumpToNeighbor(id, predecessor); });
+    });
+
     connect(libraries_box, &QCheckBox::toggled, this, [this](bool hide) {
         if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) model->setHideLibraries(hide);
     });
@@ -592,6 +602,48 @@ void MainWindow::detachViews() {
     ui->DetailsView->clear();
     selection = {};
     simplified.reset();
+}
+
+// Goes to where the object comes right before (or after) the selected step, the closest such place
+void MainWindow::jumpToNeighbor(quint64 rawId, bool predecessor) {
+
+    BCDatabase* db = session.database.get();
+    auto* model = qobject_cast<TraceModel*>(ui->TraceView->model());
+    if (!db || !model) return;
+
+    const auto rows = ui->TraceView->selectionModel()->selectedRows();
+    if (rows.size() != 1) return;
+
+    const BCTrace& trace = db->trace;
+    const BCObjectId target(rawId);
+    const size_t current = model->stepForRow(rows.first().row());
+    const BCObjectId self = get_id(trace.steps[current]);
+
+    auto matches = [&](size_t first) {
+        if (first + 1 >= trace.size() || trace.span_of(first) != trace.span_of(first + 1)) return false;
+        return get_id(trace.steps[first]) == (predecessor ? target : self)
+            && get_id(trace.steps[first + 1]) == (predecessor ? self : target);
+    };
+    auto neighbor_of = [&](size_t step) { return predecessor ? step - 1 : step + 1; };
+    
+    auto matches_at = [&](size_t step) {
+        if (predecessor && step == 0) return false;
+        return matches(predecessor ? step - 1 : step);
+    };
+
+    for (size_t distance = 0; distance < trace.size(); distance++) {
+        size_t at;
+
+        if (current >= distance && matches_at(current - distance)) at = current - distance;
+        else if (current + distance < trace.size() && matches_at(current + distance)) at = current + distance;
+        else continue;
+
+        const int row = model->rowForStep(neighbor_of(at));
+        ui->TraceView->selectRow(row);
+        ui->TraceView->scrollTo(model->index(row, 0), QAbstractItemView::PositionAtCenter);
+        ui->TraceView->setFocus();
+        return;
+    }
 }
 
 void MainWindow::jumpToObject(quint64 rawId) {

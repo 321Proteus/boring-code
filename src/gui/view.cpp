@@ -54,6 +54,13 @@ static QLabel* mem_preview_label(const BCSyscallMem& mem) {
 
 }
 
+static void make_link(QTreeWidgetItem& item) {
+    item.setForeground(0, Qt::darkBlue);
+    QFont font = item.font(0);
+    font.setUnderline(true);
+    item.setFont(0, font);
+}
+
 void show_object_info(QTreeWidget& widget, const BCObject& object) {
 
     QTreeWidgetItem* name_widget = new QTreeWidgetItem(&widget);
@@ -95,7 +102,8 @@ void show_object_info(QTreeWidget& widget, const BCObject& object) {
         QTreeWidgetItem* child = new QTreeWidgetItem();
         child->setText(0, QString("%1 (x%2)").arg(prev.name).arg(prev.count));
         prevs.append(child);
-        child->setData(0, Qt::UserRole, QVariant::fromValue(prev.name));
+        make_link(*child);
+        child->setData(0, PREDECESSOR_ROLE, (qulonglong)prev.id.raw);
     }
 
     prevs_widget->addChildren(prevs);
@@ -113,7 +121,8 @@ void show_object_info(QTreeWidget& widget, const BCObject& object) {
         QTreeWidgetItem* child = new QTreeWidgetItem();
         child->setText(0, QString("%1 (x%2)").arg(next.name).arg(next.count));
         nexts.append(child);
-        child->setData(0, Qt::UserRole, QVariant::fromValue(next.name));
+        make_link(*child);
+        child->setData(0, SUCCESSOR_ROLE, (qulonglong)next.id.raw);
     }
 
     nexts_widget->addChildren(nexts);

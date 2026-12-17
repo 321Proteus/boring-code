@@ -41,6 +41,7 @@ private:
     void toggleDetails(QListWidgetItem* item);
 
 private slots:
+    void jumpToNeighbor(quint64 rawId, bool predecessor);
     void onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected);
     void onTraceContextMenu(const QPoint& pos);
     void jumpToObject(quint64 rawId);

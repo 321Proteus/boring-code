@@ -166,6 +166,9 @@ public:
         endResetModel();
     }
 
+    // The first trace step a row stands for
+    uint64_t stepForRow(int row) const { return step_of(row); }
+
     int rowForStep(uint64_t step) {
         if (!hide_libraries) return (int)step;
 
