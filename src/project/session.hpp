@@ -121,8 +121,16 @@ public:
     // From here on the session works on the project: later names and comments are written to it at once
     void save_project(const std::string& path) {
         if (!database) throw std::runtime_error("Nothing is loaded");
+        
+        BCTraceSource source;
+        if (!trace_path.empty()) {
+            source = fingerprint_of(trace_path);
+        } else if (project) {
+            for (const BCTraceInfo& info : project->trace_infos()) if (info.id == trace_id) source = info.source;
+        }
+
         project = BCProject::create(path, *database,
-            make_content(trace_name, *database, own_rules, module_files, trace_path, project.get()));
+            make_content(trace_name, *database, own_rules, module_files, source, true));
         trace_id = project->traces().front().first;
     }
 

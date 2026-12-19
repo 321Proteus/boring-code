@@ -10,6 +10,10 @@
 
 struct sqlite3;
 
+// Bumped when the block, loop etc. processing is updated
+constexpr int BC_ANALYSIS_VERSION = 1;
+
+
 // A file the project's modules come from. Kept once, however many traces and mappings use it. Its id
 // is the id of the module of its first mapping
 struct BCImageFile {
@@ -30,11 +34,19 @@ struct BCImageMapping {
     std::string path;
 };
 
+// The trace file a trace came from. Only noted down, to tell whether a file is the one a project was made from
+struct BCTraceSource {
+    std::string path;
+    int64_t size = 0;
+    uint32_t crc = 0;
+};
+
+BCTraceSource fingerprint_of(const std::string& path);     // size and crc are 0 if the file cannot be read
+
 struct BCImageTrace {
     int64_t id = 0;             // 0 until it is written
     std::string name;
-    std::vector<uint8_t> source;    // the raw trace file, packed unless the tracer already compressed it
-    bool packed = false;
+    BCTraceSource source;
     BCTrace trace;              // empty in a view of a project, see BCProjectData
     std::vector<BCImageMapping> mappings;
 };
@@ -42,6 +54,7 @@ struct BCImageTrace {
 // What a project holds besides what is in the BCDatabase
 struct BCProjectContent {
     std::string rules;
+    int analysis_version = BC_ANALYSIS_VERSION;
     std::map<int64_t, BCImageFile> files;
     std::vector<BCImageTrace> traces;
 };
@@ -63,17 +76,21 @@ struct BCProjectData {
 // Where a module is in the canonical layout, and where code goes that is not in a module of the trace being looked at
 inline BCAddr canonical_start(int64_t module) { return 0xF000000000000000ull + ((uint64_t)module << 32); }
 
-// The file of a module, for the project. file is null if it was not found
-BCImageFile make_image_file(const BCModule& module, const MappedFile* file);
+// The file of a module, for the project. file is null if it was not found. The file is kept in the project
+// if it could not be found again, and also if embed is set and it is not a system library
+BCImageFile make_image_file(const BCModule& module, const MappedFile* file, bool embed);
 
 class BCProject;
 
-// The trace file as it is kept in a project. Taken from previous if the file is gone
-void read_trace_source(const std::string& path, const BCProject* previous, std::vector<uint8_t>& out, bool& packed);
-
-// Content for a project of one trace that was loaded from a file, or opened from previous
+// Content for a project of one trace that was loaded from a file
 BCProjectContent make_content(const std::string& trace_name, const BCDatabase& db, const std::string& rules,
-    const BCModuleFiles& files, const std::string& source_path, const BCProject* previous);
+    const BCModuleFiles& files, const BCTraceSource& source, bool embed);
+
+struct BCTraceInfo {
+    int64_t id;
+    std::string name;
+    BCTraceSource source;
+};
 
 // A BoringCode project is a SQLite database holding the objects of its traces, the traced modules and
 // analyst input. Failures throw std::runtime_error
@@ -90,6 +107,9 @@ public:
 
     // The traces by id
     std::vector<std::pair<int64_t, std::string>> traces() const;
+    std::vector<BCTraceInfo> trace_infos() const;
+    // The version of the analysis the project was made with, see BC_ANALYSIS_VERSION
+    int analysis_version() const;
 
     // One trace with its modules where it had them. Only the stored state: successor maps, usage counts
     // and symbols are left to the caller
@@ -99,9 +119,6 @@ public:
     BCProjectImage read_image(BCStatusViewModel& sv) const;
     // Writes the image over the project, which stays open
     void replace(const BCDatabase& db, const BCProjectContent& content);
-
-    // The raw trace of the first trace as stored (zlib packed when packed is set). False if there is none
-    bool copy_source(std::vector<uint8_t>& out, bool& packed) const;
 
     // Both are on disk when they return
     void set_name(BCObjectId id, const std::string& name);

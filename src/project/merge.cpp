@@ -67,7 +67,7 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
     BCImportStats stats;
     BCImageTrace fresh;
     fresh.name = std::filesystem::u8path(path).filename().u8string();
-    read_trace_source(path, nullptr, fresh.source, fresh.packed);
+    fresh.source = fingerprint_of(path);
 
     // Modules: the same file is the same module whatever its address was. A file mapped twice has a module for each
     std::map<int64_t, std::vector<int64_t>> modules_of_file;
@@ -112,7 +112,7 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
                 id = next_module++;
                 if (file_id < 0) {
                     file_id = id;       // the first mapping gives the file its id
-                    content.files[file_id] = make_image_file(first, has_crc ? found->second.get() : nullptr);
+                    content.files[file_id] = make_image_file(first, has_crc ? found->second.get() : nullptr, false);
                 }
                 modules_of_file[file_id].push_back(id);
 
