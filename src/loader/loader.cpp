@@ -504,6 +504,11 @@ BCParsedTrace parse_trace(const std::string& path, BCStatusViewModel& sv) {
 
     std::vector<std::pair<thread_counter_t, size_t>> runs;
     thread_counter_t bbl_thread = 0;
+    // The trace is used up to where it went wrong, say how much that is
+    auto stopped = [&](const std::string& problem) {
+        sv.show_error(problem + ", loading stopped after " + std::to_string(raw_data.size()) + " steps");
+    };
+
     auto add_step = [&](BCObjectId id, thread_counter_t thread) {
         raw_data.push_back(id);
         if (runs.empty() || runs.back().first != thread) runs.push_back({ thread, 0 });
@@ -576,7 +581,7 @@ BCParsedTrace parse_trace(const std::string& path, BCStatusViewModel& sv) {
             const bc_syscall_mem_t* m = reinterpret_cast<const bc_syscall_mem_t*>(ptr);
             if (sizeof(bc_syscall_mem_t) > (size_t)(end - ptr)
                 || sizeof(bc_syscall_mem_t) + m->captured > (size_t)(end - ptr)) {
-                sv.show_error("The trace has a truncated syscall memory record, loading stopped there");
+                stopped("The trace has a truncated syscall memory record");
                 ptr = end;
                 return;
             }
@@ -625,7 +630,7 @@ BCParsedTrace parse_trace(const std::string& path, BCStatusViewModel& sv) {
                     if (size > (size_t)(end - ptr)
                         || uncompress((Bytef*)inflated.data(), &length, (const Bytef*)ptr, size) != Z_OK
                         || length != inflated.size()) {
-                        sv.show_error("The trace has a corrupted or truncated chunk, loading stopped there");
+                        stopped("The trace has a corrupted or truncated chunk");
                         ptr = end;
                         break;
                     }
@@ -770,7 +775,7 @@ BCParsedTrace parse_trace(const std::string& path, BCStatusViewModel& sv) {
             case EV_EXCEPTION: {
                 bc_exception_trace_t info;
                 if (sizeof(info) > (size_t)(end - ptr)) {
-                    sv.show_error("The trace has a truncated exception record, loading stopped there");
+                    stopped("The trace has a truncated exception record");
                     ptr = end;
                     break;
                 }
@@ -787,9 +792,9 @@ BCParsedTrace parse_trace(const std::string& path, BCStatusViewModel& sv) {
 
             default: {
                 char msg[96];
-                snprintf(msg, sizeof(msg), "Unrecognized event type %X at 0x%zx, loading stopped there",
+                snprintf(msg, sizeof(msg), "Unrecognized event type %X at 0x%zx",
                     eh.type, (size_t)(ptr - buffer.data()) + sizeof(Header) - sizeof(eh));
-                sv.show_error(msg);
+                stopped(msg);
                 ptr = end;
             }
         }
