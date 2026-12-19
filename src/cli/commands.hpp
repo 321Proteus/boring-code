@@ -471,6 +471,29 @@ public:
     const std::string helpText = "List the module files of the project, or choose which it holds";
 };
 
+class SaveAsCommand : public Command {
+public:
+    int exec(const CommandArgs& args, Session& sess) override {
+        const std::string path = trimmed(args.raw);
+        if (path.empty() || !sess.database) {
+            std::cerr << "Load a trace or a project, and give the new path" << std::endl;
+            return 0x1;
+        }
+        try {
+            sess.save_project_as(path);
+            std::cout << "\nSaved " << path << std::endl;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+        return 0x0;
+    }
+
+    std::any output() const override { return NULL; }
+
+    const std::string helpText = "Continue working on a copy of the project at another path";
+};
+
 class VerifyCommand : public Command {
 public:
     int exec(const CommandArgs& args, Session& sess) override {
@@ -555,6 +578,7 @@ const std::map<std::string, std::shared_ptr<Command>> commands = {
     { "addtrace", std::make_shared<AddTraceCommand>() },
     { "usetrace", std::make_shared<UseTraceCommand>() },
     { "verify", std::make_shared<VerifyCommand>() },
+    { "saveas", std::make_shared<SaveAsCommand>() },
     { "modules", std::make_shared<ModulesCommand>() }
     // { "help", std::make_shared<HelpCommand>() }
 };

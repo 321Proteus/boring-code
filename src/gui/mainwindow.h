@@ -39,6 +39,7 @@ private:
     void setupMenu();
     void detachViews();
     void saveProject();
+    bool saveProjectAs();
     void openFile(const QString& path);
     void commentOn(QListWidgetItem* item);
     void showSimplified(const BCSimplified& result, const QStringList& notes);
@@ -77,6 +78,7 @@ private:
     QThread* simplify_thread = nullptr;
     bool selection_changed = false;
     QAction* save_action = nullptr;
+    QAction* save_as_action = nullptr;
     QAction* add_trace_action = nullptr;
     QComboBox* trace_box = nullptr;         // the traces of the project
     QComboBox* thread_box = nullptr;        // jumps to where a thread starts

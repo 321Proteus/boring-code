@@ -202,6 +202,11 @@ void MainWindow::setupMenu() {
     save_action->setEnabled(false);
     connect(save_action, &QAction::triggered, this, &MainWindow::saveProject);
 
+    save_as_action = file->addAction("Save project &as...");
+    save_as_action->setShortcut(QKeySequence("Ctrl+Shift+S"));
+    save_as_action->setEnabled(false);
+    connect(save_as_action, &QAction::triggered, this, &MainWindow::saveProjectAs);
+
     add_trace_action = file->addAction("&Add trace to project...");
     add_trace_action->setEnabled(false);
     connect(add_trace_action, &QAction::triggered, this, &MainWindow::addTrace);
@@ -248,30 +253,36 @@ void MainWindow::refreshTraceBox() {
     add_trace_action->setEnabled(session.project != nullptr);
 }
 
+// Asks where to put the project, and goes on working on it there. Returns whether it did
+bool MainWindow::saveProjectAs() {
+
+    const QString start = session.project ? QString::fromStdString(session.project->path()) : QString();
+    QString path = QFileDialog::getSaveFileName(this, "Save project as", start, "BoringCode projects (*.bcproj)");
+    if (path.isEmpty()) return false;
+    if (!path.endsWith(".bcproj")) path += ".bcproj";
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString error;
+    try {
+        session.save_project_as(path.toStdString());
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    QApplication::restoreOverrideCursor();
+
+    if (!error.isEmpty()) {
+        session.status_view->show_error(error.toStdString());
+        return false;
+    }
+    setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
+    refreshTraceBox();
+    return true;
+}
+
 void MainWindow::saveProject() {
 
     // Without a project (it could not be saved next to the trace) one is made first
-    if (!session.project) {
-        QString path = QFileDialog::getSaveFileName(this, "Save as project", {}, "BoringCode projects (*.bcproj)");
-        if (path.isEmpty()) return;
-        if (!path.endsWith(".bcproj")) path += ".bcproj";
-
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        QString error;
-        try {
-            session.create_project(path.toStdString());
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        QApplication::restoreOverrideCursor();
-
-        if (!error.isEmpty()) {
-            session.status_view->show_error(error.toStdString());
-            return;
-        }
-        setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
-        refreshTraceBox();
-    }
+    if (!session.project && !saveProjectAs()) return;
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
     std::vector<BCFileEntry> files;
@@ -703,6 +714,7 @@ void MainWindow::loadTraceAsync(QString path, BCWorker::LoadMode mode, QString f
             thread_box->setVisible(threaded);
             ui->TraceView->setColumnHidden(TraceModel::THREAD_COLUMN, !threaded);
             save_action->setEnabled(true);
+            save_as_action->setEnabled(true);
             refreshTraceBox();
             setWindowTitle(session.project ? "BoringCode - " + QFileInfo(QString::fromStdString(session.project->path())).fileName()
                 : QString("BoringCode"));
