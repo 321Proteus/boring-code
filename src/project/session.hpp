@@ -164,6 +164,8 @@ public:
 
     // From here on the session works on the project: later names and comments are written to it at once
     void save_project(const std::string& path) { write_project(path, true); }
+    // Like that, but the files of the modules are left out, see BCProject::set_embedded
+    void create_project(const std::string& path) { write_project(path, false); }
 
     void write_project(const std::string& path, bool embed) {
         if (!database) throw std::runtime_error("Nothing is loaded");

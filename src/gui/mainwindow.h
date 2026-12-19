@@ -28,6 +28,7 @@ public:
     ~MainWindow();
     void loadTraceAsync(QString path, BCWorker::LoadMode mode = BCWorker::LoadMode::Load, QString file = {}, qlonglong trace = 0);
     void addTrace();
+    void addTraceFile(const QString& file);
     void showImported(const BCImportStats& stats);
     void refreshTraceBox();
 

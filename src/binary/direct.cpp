@@ -23,7 +23,7 @@ struct MappedFile::Impl {
 };
 
 MappedFile::MappedFile(const std::string& path)
-    : impl_(new Impl()) {
+    : path_(path), impl_(new Impl()) {
     impl_->fd = open(path.c_str(), O_RDONLY);
     if (impl_->fd == -1) throw std::runtime_error("Invalid path: \"" + path + "\"");
     size_ = lseek(impl_->fd, 0, SEEK_END);
@@ -52,7 +52,7 @@ struct MappedFile::Impl {
     HANDLE mapping;
 };
 
-MappedFile::MappedFile(const std::string& path) {
+MappedFile::MappedFile(const std::string& path) : path_(path) {
     impl_ = new Impl{};
     impl_->file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     size_ = GetFileSize((HANDLE)impl_->file, NULL);

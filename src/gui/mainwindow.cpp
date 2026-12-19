@@ -11,6 +11,7 @@
 #include <capstone/capstone.h>
 #include "view.hpp"
 #include "worker.hpp"
+#include "modules_dialog.hpp"
 #include "trace_model.hpp"
 #include "project/session.hpp"
 #include "model/view.hpp"
@@ -196,7 +197,7 @@ void MainWindow::setupMenu() {
         if (!path.isEmpty()) openFile(path);
     });
 
-    save_action = file->addAction("&Save as project...");
+    save_action = file->addAction("&Save project...");
     save_action->setShortcut(QKeySequence::Save);
     save_action->setEnabled(false);
     connect(save_action, &QAction::triggered, this, &MainWindow::saveProject);
@@ -215,7 +216,15 @@ void MainWindow::addTrace() {
 
     const QString file = QFileDialog::getOpenFileName(this, "Add a trace of the same program", {},
         "Traces (*.bin);;All files (*)");
-    if (file.isEmpty()) return;
+    if (!file.isEmpty()) addTraceFile(file);
+}
+
+void MainWindow::addTraceFile(const QString& file) {
+    if (!session.project) return;
+    if (loading) {
+        session.status_view->show_error("Another file is still loading");
+        return;
+    }
 
     // The import writes the project over again, which needs it to be closed here
     const QString project_path = QString::fromStdString(session.project->path());
@@ -241,24 +250,60 @@ void MainWindow::refreshTraceBox() {
 
 void MainWindow::saveProject() {
 
-    QString path = QFileDialog::getSaveFileName(this, "Save as project", {}, "BoringCode projects (*.bcproj)");
-    if (path.isEmpty()) return;
-    if (!path.endsWith(".bcproj")) path += ".bcproj";
+    // Without a project (it could not be saved next to the trace) one is made first
+    if (!session.project) {
+        QString path = QFileDialog::getSaveFileName(this, "Save as project", {}, "BoringCode projects (*.bcproj)");
+        if (path.isEmpty()) return;
+        if (!path.endsWith(".bcproj")) path += ".bcproj";
+
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        QString error;
+        try {
+            session.create_project(path.toStdString());
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        QApplication::restoreOverrideCursor();
+
+        if (!error.isEmpty()) {
+            session.status_view->show_error(error.toStdString());
+            return;
+        }
+        setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
+        refreshTraceBox();
+    }
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
+    std::vector<BCFileEntry> files;
     QString error;
     try {
-        session.save_project(path.toStdString());
+        files = session.project->file_entries();
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    QApplication::restoreOverrideCursor();
+    if (!error.isEmpty()) {
+        session.status_view->show_error(error.toStdString());
+        return;
+    }
+
+    ModulesDialog dialog(std::move(files), this);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QStringList problems;
+    try {
+        for (const std::string& name : session.project->set_embedded(dialog.selection()))
+            problems << QString::fromStdString(name);
     } catch (const std::exception& e) {
         error = e.what();
     }
     QApplication::restoreOverrideCursor();
 
-    if (error.isEmpty()) {
-        setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
-        refreshTraceBox();
-    }
-    else session.status_view->show_error(error.toStdString());
+    if (!error.isEmpty()) session.status_view->show_error(error.toStdString());
+    else if (!problems.isEmpty())
+        QMessageBox::warning(this, "Modules", "These could not be changed, as their files cannot be found:\n\n"
+            + problems.join("\n"));
 }
 
 void MainWindow::commentOn(QListWidgetItem* item) {
@@ -284,6 +329,32 @@ void MainWindow::openFile(const QString& path) {
     switch (detect_type(path.toStdString())) {
 
         case BCFileType::BCTRACE:
+            if (session.project && !loading) {
+                // A trace the project already has is just shown
+                const BCTraceSource source = fingerprint_of(path.toStdString());
+                bool known = false;
+                for (const BCTraceInfo& info : session.project->trace_infos())
+                    if (source.size && info.source.size == source.size && info.source.crc == source.crc) known = true;
+
+                if (!known) {
+                    QMessageBox ask(this);
+                    ask.setWindowTitle("Open a trace");
+                    ask.setText(QString("A project is open (%1).\nAdd this trace to it?")
+                        .arg(QFileInfo(QString::fromStdString(session.project->path())).fileName()));
+                    ask.setInformativeText("A trace of the same program shares the project's names and comments. "
+                        "Otherwise it is opened with a project of its own.");
+                    QPushButton* add = ask.addButton("Add to the project", QMessageBox::AcceptRole);
+                    QPushButton* separate = ask.addButton("Open separately", QMessageBox::DestructiveRole);
+                    ask.addButton(QMessageBox::Cancel);
+                    ask.exec();
+
+                    if (ask.clickedButton() == add) { addTraceFile(path); break; }
+                    if (ask.clickedButton() != separate) break;
+                }
+            }
+            loadTraceAsync(path);
+            break;
+
         case BCFileType::BCPROJECT:
             loadTraceAsync(path);
             break;

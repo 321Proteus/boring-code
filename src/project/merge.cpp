@@ -96,10 +96,21 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
 
         int64_t file_id = -1;
         for (const auto& [id, f] : content.files) {
-            if (has_crc ? (f.has_crc && f.crc == crc) : (!f.has_crc && lower(f.name) == lower(first.name))) {
+            if (has_crc && f.has_crc && f.crc == crc) {
                 file_id = id;
                 break;
             }
+        }
+
+        // A file that was missing in one of the traces is the one of the same name that is not
+        if (file_id < 0) {
+            for (const auto& [id, f] : content.files) {
+                if ((f.has_crc && has_crc) || lower(f.name) != lower(first.name)) continue;
+                
+                if (file_id < 0 || lower(f.path) == lower(first.path)) file_id = id;
+            }
+            if (file_id >= 0 && has_crc && !content.files[file_id].has_crc)
+                content.files[file_id] = make_image_file(first, found->second.get(), false);
         }
 
         for (size_t k = 0; k < mappings.size(); k++) {

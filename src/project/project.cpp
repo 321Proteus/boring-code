@@ -11,12 +11,12 @@
 
 namespace {
 
-constexpr int SCHEMA_VERSION = 5;
+constexpr int SCHEMA_VERSION = 6;
 
 
 const char* SCHEMA = R"sql(
     CREATE TABLE meta (key TEXT PRIMARY KEY, value);
-    CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT, path TEXT, crc INTEGER, data BLOB);
+    CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT, path TEXT, origin TEXT, crc INTEGER, data BLOB);
     CREATE TABLE mappings (trace INTEGER, id INTEGER, file INTEGER, start INTEGER, end INTEGER, name TEXT, path TEXT,
         PRIMARY KEY (trace, id));
     CREATE TABLE syscall_defs (id INTEGER PRIMARY KEY, sysnum INTEGER, name TEXT);
@@ -154,15 +154,22 @@ uint32_t crc_of(const MappedFile& file) {
     return (uint32_t)crc32(crc32(0L, Z_NULL, 0), file.data(), (uInt)file.size());
 }
 
-// Whether the file at the module's path is no longer the one that was analysed
-bool unrecoverable(const BCModule& module, uint32_t crc) {
+// Where the file can be read from again: the place the analysis read it from, or its own path. Empty if neither
+// has the file as it was
+std::string find_again(const std::string& origin, const std::string& path, uint32_t crc);
+
+bool recoverable_at(const std::string& path, uint32_t crc) {
     std::error_code ignored;
-    return !std::filesystem::is_regular_file(module.path, ignored)
-        || (uint32_t)calculate_file_crc32(module.path) != crc;
+    return std::filesystem::is_regular_file(path, ignored) && (uint32_t)calculate_file_crc32(path) == crc;
 }
 
-bool needs_embedding(const BCModule& module, uint32_t crc) {
-    return !is_system_module(module) || unrecoverable(module, crc);
+std::string find_again(const std::string& origin, const std::string& path, uint32_t crc) {
+    if (!origin.empty() && recoverable_at(origin, crc)) return origin;
+    return recoverable_at(path, crc) ? path : std::string();
+}
+
+bool needs_embedding(const BCModule& module, const std::string& origin, uint32_t crc) {
+    return !is_system_module(module) || find_again(origin, module.path, crc).empty();
 }
 
 std::vector<uint8_t> pack_ids(const std::vector<BCObjectId>& ids) {
@@ -201,7 +208,9 @@ BCImageFile make_image_file(const BCModule& module, const MappedFile* file, bool
 
     stored.has_crc = true;
     stored.crc = crc_of(*file);
-    if (embed ? needs_embedding(module, stored.crc) : unrecoverable(module, stored.crc)) stored.data = pack(file->data(), file->size());
+    if (file->path() != module.path) stored.origin = file->path();
+    if (embed ? needs_embedding(module, stored.origin, stored.crc) : find_again(stored.origin, module.path, stored.crc).empty())
+        stored.data = pack(file->data(), file->size());
     return stored;
 }
 
@@ -324,9 +333,9 @@ void BCProject::write(const BCDatabase& db, const BCProjectContent& content) {
     }
 
     {
-        Statement insert(db_, "INSERT INTO files VALUES (?, ?, ?, ?, ?)");
+        Statement insert(db_, "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)");
         for (const auto& [id, file] : content.files) {
-            insert.bind(id).bind(file.name).bind(file.path);
+            insert.bind(id).bind(file.name).bind(file.path).bind(file.origin);
             if (file.has_crc) insert.bind((int64_t)file.crc);
             else insert.bind_null();
             if (file.data.empty()) insert.bind_null();
@@ -465,14 +474,15 @@ BCProjectImage BCProject::read(BCStatusViewModel& sv, int64_t layout, BCModuleFi
     }
 
     {
-        Statement rows(db_, "SELECT id, name, path, crc, data FROM files");
+        Statement rows(db_, "SELECT id, name, path, origin, crc, data FROM files");
         while (rows.step()) {
             BCImageFile& f = content.files[rows.integer(0)];
             f.name = rows.text(1);
             f.path = rows.text(2);
-            f.has_crc = !rows.is_null(3);
-            f.crc = (uint32_t)rows.integer(3);
-            if (!rows.is_null(4)) f.data = rows.blob(4);
+            f.origin = rows.text(3);
+            f.has_crc = !rows.is_null(4);
+            f.crc = (uint32_t)rows.integer(4);
+            if (!rows.is_null(5)) f.data = rows.blob(5);
         }
     }
 
@@ -545,12 +555,20 @@ BCProjectImage BCProject::read(BCStatusViewModel& sv, int64_t layout, BCModuleFi
                 std::shared_ptr<MappedFile> file;
                 if (!f.data.empty()) {
                     file = std::make_shared<MappedFile>(unpack(f.data));
-                } else if (std::filesystem::exists(f.path)) {
-                    file = std::make_shared<MappedFile>(f.path);
-                    if (crc_of(*file) != f.crc)
-                        sv.show_error(f.path + " has changed since the project was saved, its code may be wrong");
                 } else {
-                    sv.show_error(f.path + " is missing, its code is not available");
+                    std::string where = find_again(f.origin, f.path, f.crc);
+                    bool changed = false;
+                    if (where.empty()) {
+                        // Any file is better than none, but the code may not be what was traced
+                        for (const std::string& candidate : { f.origin, f.path })
+                            if (!candidate.empty() && std::filesystem::exists(candidate)) { where = candidate; changed = true; break; }
+                    }
+                    if (where.empty()) {
+                        sv.show_error(f.path + " is missing, its code is not available");
+                    } else {
+                        file = std::make_shared<MappedFile>(where);
+                        if (changed) sv.show_error(where + " has changed since the project was saved, its code may be wrong");
+                    }
                 }
                 if (file) (*files)[(uint32_t)id] = std::move(file);
             } catch (const std::runtime_error& e) {
@@ -705,6 +723,85 @@ BCProjectImage BCProject::read(BCStatusViewModel& sv, int64_t layout, BCModuleFi
     }
 
     return image;
+}
+
+std::vector<BCFileEntry> BCProject::file_entries() const {
+    std::vector<BCFileEntry> out;
+    Statement rows(db_, "SELECT id, name, path, crc, length(data), origin FROM files ORDER BY id");
+    while (rows.step()) {
+        BCFileEntry entry;
+        entry.id = rows.integer(0);
+        entry.name = rows.text(1);
+        entry.path = rows.text(2);
+        const std::string origin = rows.text(5);
+        entry.main = out.empty();
+        entry.system = is_system_module(BCModule(0, 0, entry.name, entry.path));
+        entry.embedded = !rows.is_null(4) && rows.integer(4) > 0;
+        const bool has_crc = !rows.is_null(3);
+        const std::string again = has_crc ? find_again(origin, entry.path, (uint32_t)rows.integer(3)) : std::string();
+        const bool found = !again.empty();
+
+        entry.readable = entry.embedded || found;
+        entry.locked = entry.embedded && !found;
+        entry.packed_size = 0;
+        if (entry.embedded) {
+            entry.packed_size = (uint64_t)rows.integer(4);
+        } else if (found) {
+            try {
+                const MappedFile file(again);
+                entry.packed_size = pack(file.data(), file.size()).size();
+            } catch (const std::runtime_error&) {
+                entry.readable = false;
+            }
+        }
+        out.push_back(entry);
+    }
+    return out;
+}
+
+std::vector<std::string> BCProject::set_embedded(const std::set<int64_t>& ids) {
+    std::vector<std::string> problems;
+    bool removed = false;
+
+    struct Row { int64_t id; std::string name, path, origin; bool has_crc; uint32_t crc; bool embedded; };
+    std::vector<Row> files;
+    {
+        Statement rows(db_, "SELECT id, name, path, origin, crc, length(data) FROM files ORDER BY id");
+        while (rows.step())
+            files.push_back({ rows.integer(0), rows.text(1), rows.text(2), rows.text(3), !rows.is_null(4), (uint32_t)rows.integer(4),
+                !rows.is_null(5) && rows.integer(5) > 0 });
+    }
+
+    execute(db_, "BEGIN");
+    try {
+        for (const Row& f : files) {
+            const bool wanted = ids.count(f.id) != 0;
+            if (wanted == f.embedded) continue;
+
+            const std::string again = f.has_crc ? find_again(f.origin, f.path, f.crc) : std::string();
+            if (again.empty()) {
+                problems.push_back(f.name);
+                continue;
+            }
+
+            Statement update(db_, "UPDATE files SET data = ? WHERE id = ?");
+            if (wanted) {
+                const MappedFile file(again);
+                update.bind(pack(file.data(), file.size()));
+            } else {
+                update.bind_null();
+                removed = true;
+            }
+            update.bind(f.id).run();
+        }
+    } catch (...) {
+        execute(db_, "ROLLBACK");
+        throw;
+    }
+    execute(db_, "COMMIT");
+
+    if (removed) execute(db_, "VACUUM");
+    return problems;
 }
 
 std::vector<BCTraceInfo> BCProject::trace_infos() const {

@@ -22,8 +22,11 @@ public:
 
     const uint8_t* data() const { return data_; };
     size_t size() const { return size_; };
+    // Where it was read from, empty if it was not read from a file
+    const std::string& path() const { return path_; }
 
 private:
+    std::string path_;
     uint8_t* data_ = nullptr;
     size_t size_ = 0;
 

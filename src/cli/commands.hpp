@@ -433,6 +433,44 @@ public:
     const std::string helpText = "Add a trace of the same program to the project";
 };
 
+// Lists the module files of the project. With main, user, all or none, makes the project hold exactly those
+class ModulesCommand : public Command {
+public:
+    int exec(const CommandArgs& args, Session& sess) override {
+        if (!sess.project) {
+            std::cerr << "There is no project" << std::endl;
+            return 0x3;
+        }
+
+        try {
+            const std::string choice = trimmed(args.raw);
+            std::vector<BCFileEntry> files = sess.project->file_entries();
+
+            if (!choice.empty()) {
+                std::set<int64_t> ids;
+                for (const BCFileEntry& e : files) {
+                    const bool pick = choice == "all" || (choice == "main" && e.main) || (choice == "user" && !e.system);
+                    if (e.locked || (e.readable && pick)) ids.insert(e.id);
+                }
+                for (const std::string& name : sess.project->set_embedded(ids)) std::cerr << "Could not change " << name << std::endl;
+                files = sess.project->file_entries();
+            }
+
+            for (const BCFileEntry& e : files)
+                std::cout << (e.embedded ? "[x] " : "[ ] ") << e.name << (e.main ? " (main)" : "")
+                    << (e.readable ? "" : " (missing)") << "\t" << e.packed_size << "\t" << e.path << std::endl;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+        return 0x0;
+    }
+
+    std::any output() const override { return NULL; }
+
+    const std::string helpText = "List the module files of the project, or choose which it holds";
+};
+
 class VerifyCommand : public Command {
 public:
     int exec(const CommandArgs& args, Session& sess) override {
@@ -516,7 +554,8 @@ const std::map<std::string, std::shared_ptr<Command>> commands = {
     { "threads", std::make_shared<ThreadsCommand>() },
     { "addtrace", std::make_shared<AddTraceCommand>() },
     { "usetrace", std::make_shared<UseTraceCommand>() },
-    { "verify", std::make_shared<VerifyCommand>() }
+    { "verify", std::make_shared<VerifyCommand>() },
+    { "modules", std::make_shared<ModulesCommand>() }
     // { "help", std::make_shared<HelpCommand>() }
 };
 

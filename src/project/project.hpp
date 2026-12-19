@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@ constexpr int BC_ANALYSIS_VERSION = 1;
 struct BCImageFile {
     std::string name;
     std::string path;
+    std::string origin;         // where the file was read from when the trace was analysed, if it was not at path
     bool has_crc = false;       // false if the file was not found when the trace was loaded
     uint32_t crc = 0;
     std::vector<uint8_t> data;  // zlib packed copy, empty if the file is only referenced
@@ -80,6 +82,19 @@ inline BCAddr canonical_start(int64_t module) { return 0xF000000000000000ull + (
 // if it could not be found again, and also if embed is set and it is not a system library
 BCImageFile make_image_file(const BCModule& module, const MappedFile* file, bool embed);
 
+// A module file of a project and whether the project holds it
+struct BCFileEntry {
+    int64_t id;
+    std::string name;
+    std::string path;
+    bool main;              // the program itself
+    bool system;            // a system library or the tracer's
+    bool embedded;
+    bool readable;          // is embedded, or can be read from its path to be
+    bool locked;            // is embedded and cannot be found again, so that it must stay
+    uint64_t packed_size;   // what it takes in the project, 0 if it is not readable
+};
+
 class BCProject;
 
 // Content for a project of one trace that was loaded from a file
@@ -114,6 +129,12 @@ public:
     // One trace with its modules where it had them. Only the stored state: successor maps, usage counts
     // and symbols are left to the caller
     BCProjectData load(BCStatusViewModel& sv, int64_t trace_id = 1) const;
+
+    // The module files, for choosing which ones the project should hold. Reads the files that are not embedded, to measure them
+    std::vector<BCFileEntry> file_entries() const;
+    // Makes the project hold the files in ids and no other. A file that cannot be read stays as it was, and so does
+    // an embedded one that could not be found again. The names of those are returned
+    std::vector<std::string> set_embedded(const std::set<int64_t>& ids);
 
     // All of it, to change it
     BCProjectImage read_image(BCStatusViewModel& sv) const;
