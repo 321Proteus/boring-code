@@ -91,7 +91,7 @@ public:
         project.reset();
     }
 
-    void open_project(const std::string& path, BCStatusViewModel* model = nullptr) {
+    void open_project(const std::string& path, BCStatusViewModel* model = nullptr, int64_t trace = 0) {
 
         BCStatusViewModel& sv = model ? *model : *status_view;
 
@@ -99,7 +99,7 @@ public:
         const auto traces = opened->traces();
         if (traces.empty()) throw std::runtime_error("The project holds no trace");
 
-        show_project_trace(*opened, traces.front().first, sv);
+        show_project_trace(*opened, trace ? trace : traces.front().first, sv);
         project = std::move(opened);
         trace_path.clear();
     }
@@ -135,6 +135,7 @@ public:
         own_rules = std::move(loaded.own_rules);
         trace_name = std::move(loaded.trace_name);
         trace_path = std::move(loaded.trace_path);
+        trace_id = loaded.trace_id;
         checksum = loaded.checksum;
     }
 

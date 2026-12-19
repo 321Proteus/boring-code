@@ -22,6 +22,7 @@
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QMenu>
+#include <QMessageBox>
 #include <QThread>
 #include <QElapsedTimer>
 #include <QItemSelectionModel>
@@ -110,8 +111,22 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     thread_box->setToolTip("Go to the first step of a thread");
     thread_box->hide();
 
-    ui->rightLayout->insertWidget(ui->rightLayout->indexOf(ui->TraceView->parentWidget()),
-        thread_box, 0, Qt::AlignLeft);
+    trace_box = new QComboBox(this);
+    trace_box->setToolTip("Show another trace of the project");
+    trace_box->hide();
+
+    QHBoxLayout* selectors = new QHBoxLayout;
+    selectors->addWidget(trace_box);
+    selectors->addWidget(thread_box);
+    selectors->addStretch();
+    ui->rightLayout->insertLayout(ui->rightLayout->indexOf(ui->TraceView->parentWidget()), selectors);
+
+    connect(trace_box, &QComboBox::activated, this, [this](int index) {
+        const qlonglong id = trace_box->itemData(index).toLongLong();
+        if (id == session.trace_id || !session.project) return;
+        if (loading) refreshTraceBox();
+        loadTraceAsync(QString::fromStdString(session.project->path()), BCWorker::LoadMode::SelectTrace, {}, id);
+    });
 
     connect(thread_box, &QComboBox::activated, this, [this](int index) {
         auto* model = qobject_cast<TraceModel*>(ui->TraceView->model());
@@ -185,6 +200,43 @@ void MainWindow::setupMenu() {
     save_action->setShortcut(QKeySequence::Save);
     save_action->setEnabled(false);
     connect(save_action, &QAction::triggered, this, &MainWindow::saveProject);
+
+    add_trace_action = file->addAction("&Add trace to project...");
+    add_trace_action->setEnabled(false);
+    connect(add_trace_action, &QAction::triggered, this, &MainWindow::addTrace);
+}
+
+void MainWindow::addTrace() {
+    if (!session.project) return;
+    if (loading) {
+        session.status_view->show_error("Another file is still loading");
+        return;
+    }
+
+    const QString file = QFileDialog::getOpenFileName(this, "Add a trace of the same program", {},
+        "Traces (*.bin);;All files (*)");
+    if (file.isEmpty()) return;
+
+    // The import writes the project over again, which needs it to be closed here
+    const QString project_path = QString::fromStdString(session.project->path());
+    session.project.reset();
+    loadTraceAsync(project_path, BCWorker::LoadMode::AddTrace, file);
+}
+
+// Lists the traces of the project, only if there is more than one
+void MainWindow::refreshTraceBox() {
+    trace_box->clear();
+    if (session.project) {
+        const auto traces = session.project->traces();
+        for (const auto& [id, name] : traces) {
+            trace_box->addItem(QString("Trace %1: %2").arg(id).arg(QString::fromStdString(name)), (qlonglong)id);
+            if (id == session.trace_id) trace_box->setCurrentIndex(trace_box->count() - 1);
+        }
+        trace_box->setVisible(traces.size() > 1);
+    } else {
+        trace_box->hide();
+    }
+    add_trace_action->setEnabled(session.project != nullptr);
 }
 
 void MainWindow::saveProject() {
@@ -202,7 +254,10 @@ void MainWindow::saveProject() {
     }
     QApplication::restoreOverrideCursor();
 
-    if (error.isEmpty()) setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
+    if (error.isEmpty()) {
+        setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
+        refreshTraceBox();
+    }
     else session.status_view->show_error(error.toStdString());
 }
 
@@ -488,7 +543,7 @@ void MainWindow::toggleDetails(QListWidgetItem* item) {
 }
 
 
-void MainWindow::loadTraceAsync(QString path) {
+void MainWindow::loadTraceAsync(QString path, BCWorker::LoadMode mode, QString file, qlonglong trace) {
     if (loading) {
         session.status_view->show_error("Another file is still loading");
         return;
@@ -516,7 +571,7 @@ void MainWindow::loadTraceAsync(QString path) {
 
     worker_thread = new QThread;
     worker_thread->setStackSize(64 * 1024 * 1024);      // rules may run the simplifier here
-    worker = new BCWorker(loaded, path, proxy);
+    worker = new BCWorker(loaded, path, proxy, mode, file, trace);
     worker->moveToThread(worker_thread);
 
     connect(worker_thread, &QThread::started,
@@ -524,7 +579,14 @@ void MainWindow::loadTraceAsync(QString path) {
 
 
     connect(worker, &BCWorker::failed,
-        worker_thread, [this]() {
+        worker_thread, [this, path, mode]() {
+
+            if (mode == BCWorker::LoadMode::AddTrace) {
+                try { session.project = BCProject::open(path.toStdString()); }
+                catch (const std::exception& e) { session.status_view->show_error(e.what()); }
+            }
+            
+            refreshTraceBox();
             ui->ProgressBar->setValue(0);
             ui->ProgressText->setText("Idle");
             loading = false;
@@ -532,7 +594,7 @@ void MainWindow::loadTraceAsync(QString path) {
         });
 
     connect(worker, &BCWorker::finished,
-        worker_thread, [this, timer, path, loaded]() {
+        worker_thread, [this, timer, path, loaded, mode, worker = this->worker]() {
 
             std::cout << "Worker thread quit peacefully after " << timer.elapsed() << " miliseconds" << std::endl;
             ui->ProgressBar->setValue(0);
@@ -570,11 +632,14 @@ void MainWindow::loadTraceAsync(QString path) {
             thread_box->setVisible(threaded);
             ui->TraceView->setColumnHidden(TraceModel::THREAD_COLUMN, !threaded);
             save_action->setEnabled(true);
+            refreshTraceBox();
             setWindowTitle(session.project ? "BoringCode - " + QFileInfo(path).fileName() : QString("BoringCode"));
             featured_panel->setEntries(*session.database, session.featured);
             address_panel->setDatabase(*session.database, session.provider_registry.get());
             connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,
                     this, &MainWindow::onSelectionChanged);
+
+            if (mode == BCWorker::LoadMode::AddTrace) showImported(worker->stats);
 
             worker_thread->quit();
         });
@@ -588,6 +653,22 @@ void MainWindow::loadTraceAsync(QString path) {
         worker_thread, &QObject::deleteLater);
 
     worker_thread->start();
+}
+
+void MainWindow::showImported(const BCImportStats& s) {
+    QMessageBox::information(this, "Trace imported",
+        QString("Added as trace %1\n\n"
+            "Basic blocks: %2 (%3 already known, %4 new)\n"
+            "Blocks: %5 used (%6 already known, %7 new)\n"
+            "Blocks split because of this trace: %8\n"
+            "Loops: %9 used (%10 already known, %11 new)\n"
+            "Syscalls: %12, exceptions: %13")
+            .arg(s.trace_id)
+            .arg(s.basic_blocks).arg(s.basic_blocks_shared).arg(s.basic_blocks - s.basic_blocks_shared)
+            .arg(s.blocks).arg(s.blocks_shared).arg(s.blocks - s.blocks_shared)
+            .arg(s.blocks_split)
+            .arg(s.loops).arg(s.loops_shared).arg(s.loops_new)
+            .arg(s.syscalls).arg(s.exceptions));
 }
 
 // Drops what refers to the loaded database, before it is replaced

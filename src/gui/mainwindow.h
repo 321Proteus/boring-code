@@ -26,7 +26,10 @@ class MainWindow : public QMainWindow
 public:
     MainWindow(Session& sess, QWidget *parent = nullptr);
     ~MainWindow();
-    void loadTraceAsync(QString path);
+    void loadTraceAsync(QString path, BCWorker::LoadMode mode = BCWorker::LoadMode::Load, QString file = {}, qlonglong trace = 0);
+    void addTrace();
+    void showImported(const BCImportStats& stats);
+    void refreshTraceBox();
 
 private:
     void setupShortcuts();
@@ -73,6 +76,8 @@ private:
     QThread* simplify_thread = nullptr;
     bool selection_changed = false;
     QAction* save_action = nullptr;
+    QAction* add_trace_action = nullptr;
+    QComboBox* trace_box = nullptr;         // the traces of the project
     QComboBox* thread_box = nullptr;        // jumps to where a thread starts
 };
 #endif // MAINWINDOW_H
