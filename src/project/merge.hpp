@@ -1,0 +1,30 @@
+#pragma once
+
+#include "project/project.hpp"
+#include <string>
+
+// What importing a trace did to a project
+struct BCImportStats {
+    int64_t trace_id = 0;
+
+    size_t basic_blocks = 0;        // in the new trace
+    size_t basic_blocks_shared = 0; // of those, already known
+    size_t blocks = 0;              // used by the new trace
+    size_t blocks_shared = 0;       // of those, already known (one that had to be split counts, as the first piece keeps it)
+    size_t blocks_new = 0;
+    size_t blocks_split = 0;        // blocks of the project that the new trace does not run through whole
+    size_t loops = 0;
+    size_t loops_shared = 0;
+    size_t loops_new = 0;
+    size_t syscalls = 0;
+    size_t exceptions = 0;
+};
+
+// Adds the trace in the file to the project, which is written again. Code is matched by module file and offset,
+// so that the same code of another run is the same object. Blocks are split where the new trace runs
+// through them differently, and everything of the older traces is brought up to date. Failures leave the project as it was
+BCImportStats import_trace(BCProject& project, const std::string& path, BCStatusViewModel& sv);
+
+// Checks that a trace of a project runs exactly what is in the trace file: the same code, syscalls and
+// exceptions, in the same order on every thread. Returns what differs first, or nothing if it is the same
+std::string verify_trace(const BCDatabase& shown, const std::string& path, BCStatusViewModel& sv);

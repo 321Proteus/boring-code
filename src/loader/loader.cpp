@@ -83,8 +83,8 @@ BCTrace inflate(const BCDatabase& db, const BCTrace& flat, const BCTrace& src, B
 }
 
 
-// Glues objects that always follow each other into blocks. The list is taken over, to free it on return
-BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, const std::vector<BCThreadSpan>& threads,
+// Which objects always follow each other, as a map from an object to the one that always comes next
+BCGlue find_glue(BCDatabase& db, const std::vector<BCObjectId>& flat, const std::vector<BCThreadSpan>& threads,
         BCStatusViewModel& sv) {
 
     map_successors(db, flat, threads, sv);
@@ -99,7 +99,7 @@ BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, const std::ve
     sv.setup_job("Scanning for constant successors", db.next_map.size());
     uint64_t cs_progress = 0;
 
-    std::unordered_map<BCObjectId, BCObjectId> glue;
+    BCGlue glue;
     for (auto const& [src, targets] : db.next_map) {
         if (targets.size() == 1) {
             BCObjectId dst = targets.begin()->first;
@@ -115,6 +115,15 @@ BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, const std::ve
         sv.update_job_progress(cs_progress++);
     }
     sv.update_job_progress(db.next_map.size());
+
+    return glue;
+}
+
+// Glues objects that always follow each other into blocks. The list is taken over, to free it on return
+BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, const std::vector<BCThreadSpan>& threads,
+        BCStatusViewModel& sv) {
+
+    BCGlue glue = find_glue(db, flat, threads, sv);
 
     std::unordered_map<BCObjectId, BCObjectId> blk_starts;
     uint32_t new_blocks = 0;
@@ -450,7 +459,7 @@ static void group_by_thread(std::vector<BCObjectId>& steps,
     steps.swap(grouped);
 }
 
-BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
+BCParsedTrace parse_trace(const std::string& path, BCStatusViewModel& sv) {
 
     std::vector<BCObjectId> raw_data;
     std::ifstream f(path, std::ios::binary);
@@ -802,14 +811,20 @@ BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
     group_by_thread(raw_data, runs, threads);
     printf("Threads: %zu\n", threads.size());
 
+    return { std::move(db), std::move(raw_data), std::move(threads) };
+}
+
+BCDatabase load_database(const std::string& path, BCStatusViewModel& sv) {
+    BCParsedTrace parsed = parse_trace(path, sv);
+    BCDatabase& db = parsed.db;
+
     // Each stage takes over the previous one's trace, so that only one copy stays in memory
-    BCTrace t1 = build_chains(db, std::move(raw_data), threads, sv);
+    BCTrace t1 = build_chains(db, std::move(parsed.steps), parsed.threads, sv);
     BCTrace t2 = deloop(db, std::move(t1), sv);
-    // BCTrace t3 = inflate(db, build_chains(db, flatten(t2, false), sv), t2, sv);
 
     db.apply_trace(std::move(t2));
     db.apply_prevs_nexts(sv);
     db.find_hot_cold_blocks(sv);
 
-    return db;
+    return std::move(db);
 }

@@ -9,6 +9,7 @@
 #include "model/view.hpp"
 #include "binary/direct.hpp"
 #include "project/project.hpp"
+#include "project/merge.hpp"
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -37,6 +38,7 @@ public:
     std::unique_ptr<BCCodeProviderRegistry> provider_registry;
     std::vector<BCFeaturedEntry> featured;
     std::unique_ptr<BCProject> project;     // null while working on a bare trace
+    int64_t trace_id = 0;                   // of the trace of the project that is shown
 
     uint32_t checksum;
 
@@ -94,27 +96,34 @@ public:
         BCStatusViewModel& sv = model ? *model : *status_view;
 
         std::unique_ptr<BCProject> opened = BCProject::open(path);
-        BCProjectData stored = opened->load(sv);
+        const auto traces = opened->traces();
+        if (traces.empty()) throw std::runtime_error("The project holds no trace");
 
-        stored.database->apply_prevs_nexts(sv);
-        stored.database->find_hot_cold_blocks(sv);
-
-        auto registry = std::make_unique<BCCodeProviderRegistry>();
-        for (const auto& module : stored.database->store.modules()) {
-            auto file = stored.files.find(module->file_index);
-            if (file != stored.files.end()) register_module(*registry, *module, file->second);
-        }
-
-        adopt(std::move(stored.database), std::move(registry), std::move(stored.files), std::move(stored.rules),
-            path + " (rules)", sv);
+        show_project_trace(*opened, traces.front().first, sv);
         project = std::move(opened);
         trace_path.clear();
+    }
+
+    void select_trace(int64_t id, BCStatusViewModel* model = nullptr) {
+        if (!project) throw std::runtime_error("There is no project");
+        show_project_trace(*project, id, model ? *model : *status_view);
+    }
+
+    BCImportStats add_trace(const std::string& path, BCStatusViewModel* model = nullptr) {
+        if (!project) throw std::runtime_error("Save the trace as a project first");
+
+        BCStatusViewModel& sv = model ? *model : *status_view;
+        BCImportStats stats = import_trace(*project, path, sv);
+        show_project_trace(*project, stats.trace_id, sv);
+        return stats;
     }
 
     // From here on the session works on the project: later names and comments are written to it at once
     void save_project(const std::string& path) {
         if (!database) throw std::runtime_error("Nothing is loaded");
-        project = BCProject::create(path, trace_name, *database, own_rules, module_files, trace_path, project.get());
+        project = BCProject::create(path, *database,
+            make_content(trace_name, *database, own_rules, module_files, trace_path, project.get()));
+        trace_id = project->traces().front().first;
     }
 
     void take(Session&& loaded) {
@@ -145,6 +154,23 @@ public:
     }
 
 private:
+    void show_project_trace(BCProject& from, int64_t id, BCStatusViewModel& sv) {
+        BCProjectData stored = from.load(sv, id);
+
+        stored.database->apply_prevs_nexts(sv);
+        stored.database->find_hot_cold_blocks(sv);
+
+        auto registry = std::make_unique<BCCodeProviderRegistry>();
+        for (const auto& module : stored.database->store.modules()) {
+            auto file = stored.files.find(module->file_index);
+            if (file != stored.files.end()) register_module(*registry, *module, file->second);
+        }
+
+        adopt(std::move(stored.database), std::move(registry), std::move(stored.files), std::move(stored.rules),
+            from.path() + " (rules)", sv);
+        trace_id = id;
+    }
+
     // What a trace and a project have in common once the database is built
     void adopt(std::unique_ptr<BCDatabase> db, std::unique_ptr<BCCodeProviderRegistry> registry,
             BCModuleFiles files, std::string rules_text, const std::string& rules_source, BCStatusViewModel& sv) {

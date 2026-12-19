@@ -1,8 +1,8 @@
 find_package(SQLite3 REQUIRED)
 
 # Saving and reopening a project
-add_library(BoringCodeProject STATIC project.cpp project.hpp)
-target_link_libraries(BoringCodeProject PUBLIC BoringCodeModel BoringCodeBinary)
+add_library(BoringCodeProject STATIC project.cpp project.hpp merge.cpp merge.hpp)
+target_link_libraries(BoringCodeProject PUBLIC BoringCodeModel BoringCodeBinary BoringCodeLoader)
 target_link_libraries(BoringCodeProject PRIVATE SQLite3::SQLite3)
 
 # Everything an application front end needs

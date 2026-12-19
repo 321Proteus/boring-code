@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -53,6 +54,7 @@ public:
     void insert_syscall_def(uint32_t def_id, uint32_t sysnum, const std::string& name);
     const BCSyscallDef& get_or_create_def(uint32_t def_id);
 
+    // Loops are shared: one with the same body (members and how often they ran) is returned if there is one
     BCInsertionResult insert_loop(const std::string& name, const BCStep* begin, const BCStep* end) {
 
         uint64_t h = hash_window(begin, end);
@@ -67,20 +69,35 @@ public:
             }
         }
 
-        BCObjectId id = { next_loop_id_++, BCObjectType::Loop };
-        std::string loop_name = (name == "") ? "LOOP_" + std::to_string(id.index()) : name;
+        return add_loop(name, begin, end, h);
+    }
 
-        std::unique_ptr<BCLoop> obj = std::make_unique<BCLoop>(id, loop_name, begin, end);
-        for (BCObjectId r : obj.get()->raw_body) {
-            obj->body.push_back(get(r));
+    // Always makes a new loop, for bringing back loops that came to have the same body
+    BCInsertionResult insert_loop_unique(const std::string& name, const BCStep* begin, const BCStep* end) {
+        return add_loop(name, begin, end, hash_window(begin, end));
+    }
+
+    // Gives a loop another body. The new body must run the same steps as the old one
+    void replace_loop_body(BCLoop& loop, const std::vector<BCStep>& body) {
+        std::vector<BCStep> before;
+        for (size_t i = 0; i < loop.raw_body.size(); i++) before.push_back({ loop.raw_body[i], loop.body_iterations[i] });
+
+        auto old = loop_hashes_.find(hash_window(before.begin(), before.end()));
+        if (old != loop_hashes_.end()) {
+            auto& ids = old->second;
+            ids.erase(std::remove(ids.begin(), ids.end(), loop.id.index()), ids.end());
         }
 
-        names_[loop_name] = id;
-        loops_.push_back(std::move(obj));
-        loop_hashes_[h].push_back(id.index());
+        loop.raw_body.clear();
+        loop.body.clear();
+        loop.body_iterations.clear();
+        for (const BCStep& step : body) {
+            loop.raw_body.push_back(step.id);
+            loop.body_iterations.push_back((uint32_t)step.iterations);
+            loop.body.push_back(get(step.id));
+        }
 
-        return { id, true };
-
+        loop_hashes_[hash_window(body.begin(), body.end())].push_back(loop.id.index());
     }
 
     auto const& basic_blocks() const { return basic_blocks_; };
@@ -94,6 +111,22 @@ public:
     void rename(BCObjectId id, const std::string& new_name);
 
 private:
+
+    BCInsertionResult add_loop(const std::string& name, const BCStep* begin, const BCStep* end, uint64_t h) {
+        BCObjectId id = { next_loop_id_++, BCObjectType::Loop };
+        std::string loop_name = (name == "") ? "LOOP_" + std::to_string(id.index()) : name;
+
+        std::unique_ptr<BCLoop> obj = std::make_unique<BCLoop>(id, loop_name, begin, end);
+        for (BCObjectId r : obj.get()->raw_body) {
+            obj->body.push_back(get(r));
+        }
+
+        names_[loop_name] = id;
+        loops_.push_back(std::move(obj));
+        loop_hashes_[h].push_back(id.index());
+
+        return { id, true };
+    }
 
     std::vector<std::unique_ptr<BCBasicBlock>>  basic_blocks_;
     std::vector<std::unique_ptr<BCBlock>>       blocks_;

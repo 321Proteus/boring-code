@@ -15,6 +15,7 @@ namespace {
 
 constexpr int SCHEMA_VERSION = 4;
 
+
 const char* SCHEMA = R"sql(
     CREATE TABLE meta (key TEXT PRIMARY KEY, value);
     CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT, path TEXT, crc INTEGER, data BLOB);
@@ -175,8 +176,10 @@ std::vector<BCObjectId> unpack_ids(const std::vector<uint8_t>& packed) {
     return ids;
 }
 
+} // namespace
+
 // The raw trace as lodaded (for reanalysis)
-void read_source(const std::string& path, const BCProject* previous, std::vector<uint8_t>& out, bool& packed) {
+void read_trace_source(const std::string& path, const BCProject* previous, std::vector<uint8_t>& out, bool& packed) {
     std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
     if (!file) {
         if (previous && previous->copy_source(out, packed)) return;
@@ -192,7 +195,39 @@ void read_source(const std::string& path, const BCProject* previous, std::vector
     out = packed ? pack(raw) : std::move(raw);
 }
 
-} // namespace
+
+BCImageFile make_image_file(const BCModule& module, const MappedFile* file) {
+    BCImageFile stored;
+    stored.name = module.name;
+    stored.path = module.path;
+    if (!file) return stored;
+
+    stored.has_crc = true;
+    stored.crc = crc_of(*file);
+    if (needs_embedding(module, stored.crc)) stored.data = pack(file->data(), file->size());
+    return stored;
+}
+
+BCProjectContent make_content(const std::string& trace_name, const BCDatabase& db, const std::string& rules,
+        const BCModuleFiles& files, const std::string& source_path, const BCProject* previous) {
+
+    BCProjectContent content;
+    content.rules = rules;
+
+    BCImageTrace& trace = content.traces.emplace_back();
+    trace.name = trace_name;
+    trace.trace = db.trace;
+    read_trace_source(source_path, previous, trace.source, trace.packed);
+
+    for (const auto& m : db.store.modules()) {
+        trace.mappings.push_back({ m->index, m->file_index, m->start, m->end, m->name, m->path });
+        if (m->index != m->file_index) continue;    // a second mapping uses the file of the first
+
+        content.files[m->index] = make_image_file(*m, files.count(m->file_index) ? files.at(m->file_index).get() : nullptr);
+    }
+
+    return content;
+}
 
 BCProject::BCProject(const std::string& path, int flags) : path_(path) {
     if (sqlite3_open_v2(path.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
@@ -207,9 +242,8 @@ BCProject::~BCProject() {
     sqlite3_close(db_);
 }
 
-std::unique_ptr<BCProject> BCProject::create(const std::string& path, const std::string& trace_name,
-        const BCDatabase& db, const std::string& rules, const BCModuleFiles& files,
-        const std::string& source_path, const BCProject* previous) {
+std::unique_ptr<BCProject> BCProject::create(const std::string& path, const BCDatabase& db,
+        const BCProjectContent& content) {
 
     namespace fs = std::filesystem;
     const fs::path target = fs::u8path(path);
@@ -221,7 +255,7 @@ std::unique_ptr<BCProject> BCProject::create(const std::string& path, const std:
     fs::remove(fs::u8path(partial));
     try {
         BCProject project(partial, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
-        project.write(trace_name, db, rules, files, source_path, previous);
+        project.write(db, content);
     } catch (...) {
         std::error_code ignored;
         fs::remove(fs::u8path(partial), ignored);
@@ -230,6 +264,29 @@ std::unique_ptr<BCProject> BCProject::create(const std::string& path, const std:
     fs::rename(fs::u8path(partial), target);
 
     return open(path);
+}
+
+void BCProject::replace(const BCDatabase& db, const BCProjectContent& content) {
+    namespace fs = std::filesystem;
+
+    const std::string partial = path_ + ".partial";
+    fs::remove(fs::u8path(partial));
+    try {
+        BCProject project(partial, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+        project.write(db, content);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(fs::u8path(partial), ignored);
+        throw;
+    }
+
+    sqlite3_close(db_);
+    db_ = nullptr;
+    fs::rename(fs::u8path(partial), fs::u8path(path_));
+
+    if (sqlite3_open_v2(path_.c_str(), &db_, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Cannot reopen " + path_);
+    sqlite3_busy_timeout(db_, 2000);
 }
 
 std::unique_ptr<BCProject> BCProject::open(const std::string& path) {
@@ -245,8 +302,14 @@ std::unique_ptr<BCProject> BCProject::open(const std::string& path) {
     return project;
 }
 
-void BCProject::write(const std::string& trace_name, const BCDatabase& db, const std::string& rules,
-        const BCModuleFiles& files, const std::string& source_path, const BCProject* previous) {
+std::vector<std::pair<int64_t, std::string>> BCProject::traces() const {
+    std::vector<std::pair<int64_t, std::string>> out;
+    Statement rows(db_, "SELECT id, name FROM traces ORDER BY id");
+    while (rows.step()) out.push_back({ rows.integer(0), rows.text(1) });
+    return out;
+}
+
+void BCProject::write(const BCDatabase& db, const BCProjectContent& content) {
 
     const BCObjectStore& store = db.store;
 
@@ -259,25 +322,17 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
         Statement meta(db_, "INSERT INTO meta VALUES (?, ?)");
         meta.bind(std::string("hash")).bind((int64_t)db.crc_hash).run();
         meta.bind(std::string("x64")).bind((int64_t)db.x64).run();
-        meta.bind(std::string("rules")).bind(rules).run();
+        meta.bind(std::string("rules")).bind(content.rules).run();
     }
 
     {
         Statement insert(db_, "INSERT INTO files VALUES (?, ?, ?, ?, ?)");
-        for (const auto& m : store.modules()) {
-            if (m->index != m->file_index) continue;
-
-            insert.bind((int64_t)m->index).bind(m->name).bind(m->path);
-
-            auto file = files.find(m->file_index);
-            if (file == files.end()) {
-                insert.bind_null().bind_null();
-            } else {
-                const uint32_t crc = crc_of(*file->second);
-                insert.bind((int64_t)crc);
-                if (needs_embedding(*m, crc)) insert.bind(pack(file->second->data(), file->second->size()));
-                else insert.bind_null();
-            }
+        for (const auto& [id, file] : content.files) {
+            insert.bind(id).bind(file.name).bind(file.path);
+            if (file.has_crc) insert.bind((int64_t)file.crc);
+            else insert.bind_null();
+            if (file.data.empty()) insert.bind_null();
+            else insert.bind(file.data);
             insert.run();
         }
     }
@@ -328,19 +383,16 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
         auto head = [&](const BCObject& o) -> Statement& {
             return insert.bind((int64_t)o.id.type()).bind((int64_t)o.id.index());
         };
-
         // Code is kept as a place in a module, as the module can be somewhere else in another trace
         for (const auto& b : store.basic_blocks()) {
             const BCLocation where = db.location_of(b->address);
             head(*b).bind(where.module).bind((int64_t)where.offset).bind_null().bind_null().run();
         }
-
         for (const auto& b : store.blocks()) {
             std::vector<BCObjectId> members;
             for (const BCObject* m : b->members) members.push_back(m->id);
             head(*b).bind_null().bind_null().bind(pack_ids(members)).bind_null().run();
         }
-
         for (const auto& l : store.loops()) {
             std::vector<uint8_t> iterations;
             for (const uint32_t count : l->body_iterations) put(iterations, count);
@@ -348,34 +400,30 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
         }
     }
 
-    int64_t trace_id = 0;
-    {
+    for (const BCImageTrace& t : content.traces) {
         std::vector<uint8_t> steps;
-        steps.reserve(db.trace.size() * (sizeof(uint64_t) + sizeof(uint32_t)));
-        for (const BCTraceStep& step : db.trace.steps) {
+        steps.reserve(t.trace.size() * (sizeof(uint64_t) + sizeof(uint32_t)));
+        for (const BCTraceStep& step : t.trace.steps) {
             const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&step);
             put(steps, get_id(step).raw);
             put(steps, loop ? loop->iterations : (uint32_t)0);    // 0: not a loop instance
         }
         std::vector<uint8_t> threads;
-        for (const BCThreadSpan& span : db.trace.threads) {
+        for (const BCThreadSpan& span : t.trace.threads) {
             put(threads, (uint32_t)span.thread);
             put(threads, (uint64_t)span.begin);
         }
-        std::vector<uint8_t> source;
-        bool source_packed = false;
-        read_source(source_path, previous, source, source_packed);
 
-        Statement insert(db_, "INSERT INTO traces (name, source, source_packed, steps, threads) VALUES (?, ?, ?, ?, ?)");
-        insert.bind(trace_name).bind(source).bind((int64_t)source_packed).bind(pack(steps)).bind(threads).run();
-        trace_id = sqlite3_last_insert_rowid(db_);
-    }
+        Statement insert(db_, "INSERT INTO traces (id, name, source, source_packed, steps, threads) VALUES (?, ?, ?, ?, ?, ?)");
+        if (t.id > 0) insert.bind(t.id);
+        else insert.bind_null();
+        insert.bind(t.name).bind(t.source).bind((int64_t)t.packed).bind(pack(steps)).bind(threads).run();
+        const int64_t id = t.id > 0 ? t.id : sqlite3_last_insert_rowid(db_);
 
-    {
-        Statement insert(db_, "INSERT INTO mappings VALUES (?, ?, ?, ?, ?, ?, ?)");
-        for (const auto& m : store.modules())
-            insert.bind(trace_id).bind((int64_t)m->index).bind((int64_t)m->file_index).bind((int64_t)m->start)
-                .bind((int64_t)m->end).bind(m->name).bind(m->path).run();
+        Statement mapping(db_, "INSERT INTO mappings VALUES (?, ?, ?, ?, ?, ?, ?)");
+        for (const BCImageMapping& m : t.mappings)
+            mapping.bind(id).bind(m.module).bind(m.file).bind((int64_t)m.start).bind((int64_t)m.end)
+                .bind(m.name).bind(m.path).run();
     }
 
     for (const auto& [id, name] : db.user_names) set_name(id, name);
@@ -384,12 +432,28 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
     execute(db_, "COMMIT");
 }
 
-BCProjectData BCProject::load(BCStatusViewModel& sv, int trace_id) const {
-
+BCProjectData BCProject::load(BCStatusViewModel& sv, int64_t trace_id) const {
     BCProjectData data;
-    data.database = std::make_unique<BCDatabase>();
-    BCDatabase& db = *data.database;
+    BCProjectImage image = read(sv, trace_id, &data.files);
+    data.database = std::move(image.database);
+    data.rules = std::move(image.content.rules);
+    return data;
+}
+
+BCProjectImage BCProject::read_image(BCStatusViewModel& sv) const {
+    return read(sv, 0, nullptr);
+}
+
+// layout 0 reads all of the project, with its modules in the canonical layout. Any other reads that
+// trace only, with its modules where it had them. Then files receives the modules' files
+BCProjectImage BCProject::read(BCStatusViewModel& sv, int64_t layout, BCModuleFiles* files) const {
+
+    BCProjectImage image;
+    image.database = std::make_unique<BCDatabase>();
+    BCDatabase& db = *image.database;
     BCObjectStore& store = db.store;
+    BCProjectContent& content = image.content;
+    const bool whole = layout == 0;
 
     {
         Statement meta(db_, "SELECT key, value FROM meta");
@@ -397,55 +461,99 @@ BCProjectData BCProject::load(BCStatusViewModel& sv, int trace_id) const {
             const std::string key = meta.text(0);
             if (key == "hash") db.crc_hash = (uint32_t)meta.integer(1);
             else if (key == "x64") db.x64 = meta.integer(1) != 0;
-            else if (key == "rules") data.rules = meta.text(1);
+            else if (key == "rules") content.rules = meta.text(1);
         }
     }
 
-    sv.setup_job("Loading modules", 1);
-    std::map<int64_t, BCAddr> module_starts;
     {
-        struct StoredFile { std::string name, path; bool has_crc; uint32_t crc; bool has_data; std::vector<uint8_t> data; };
-        std::map<int64_t, StoredFile> stored_files;
+        Statement rows(db_, "SELECT id, name, path, crc, data FROM files");
+        while (rows.step()) {
+            BCImageFile& f = content.files[rows.integer(0)];
+            f.name = rows.text(1);
+            f.path = rows.text(2);
+            f.has_crc = !rows.is_null(3);
+            f.crc = (uint32_t)rows.integer(3);
+            if (!rows.is_null(4)) f.data = rows.blob(4);
+        }
+    }
 
-        Statement files(db_, "SELECT id, name, path, crc, data FROM files");
-        while (files.step()) {
-            stored_files[files.integer(0)] = { files.text(1), files.text(2), !files.is_null(3), (uint32_t)files.integer(3),
-                !files.is_null(4), files.is_null(4) ? std::vector<uint8_t>() : files.blob(4) };
+    // The traces and where their modules were
+    {
+        Statement rows(db_, "SELECT id, name, source_packed FROM traces ORDER BY id");
+        while (rows.step()) {
+            if (!whole && rows.integer(0) != layout) continue;
+            BCImageTrace& t = content.traces.emplace_back();
+            t.id = rows.integer(0);
+            t.name = rows.text(1);
+            t.packed = rows.integer(2) != 0;
+        }
+        if (content.traces.empty()) throw std::runtime_error(whole ? "The project holds no trace" : "The project has no such trace");
+    }
+
+    std::map<int64_t, BCImageMapping> modules;      // every module of the project, by id
+    std::map<int64_t, uint64_t> sizes;
+    {
+        // All modules are needed, as objects of other traces are in them, but only the shown trace's are placed
+        Statement rows(db_, "SELECT trace, id, file, start, end, name, path FROM mappings ORDER BY trace, id");
+        while (rows.step()) {
+            BCImageMapping m { rows.integer(1), rows.integer(2), (BCAddr)rows.integer(3), (BCAddr)rows.integer(4),
+                rows.text(5), rows.text(6) };
+            for (BCImageTrace& t : content.traces) if (t.id == rows.integer(0)) t.mappings.push_back(m);
+            modules.emplace(m.module, m);
+            sizes[m.module] = std::max<uint64_t>(sizes[m.module], m.end - m.start);
+        }
+    }
+
+    // Where each module is for the objects. Modules this trace does not have stay out of the store
+    std::map<int64_t, BCAddr> module_starts;
+    for (const auto& [id, m] : modules) module_starts[id] = canonical_start(id);
+
+    sv.setup_job("Loading modules", 1);
+    {
+        std::map<int64_t, BCAddr> placed;       // module -> start and end, to be inserted in the order of the ids
+        std::map<int64_t, BCAddr> ends;
+        if (whole) {
+            for (const auto& [id, m] : modules) {
+                placed[id] = canonical_start(id);
+                ends[id] = canonical_start(id) + std::max<uint64_t>(sizes[id], 1);
+            }
+        } else {
+            for (const BCImageMapping& m : content.traces[0].mappings) {
+                placed[m.module] = m.start;
+                ends[m.module] = m.end;
+                module_starts[m.module] = m.start;
+            }
         }
 
-        std::map<int64_t, const BCModule*> first_mapping;   // by file
-        Statement rows(db_, "SELECT id, file, start, end, name, path FROM mappings WHERE trace = ? ORDER BY id");
-        rows.bind((int64_t)trace_id);
-        while (rows.step()) {
-            const uint32_t id = (uint32_t)rows.integer(0);
-            const int64_t file_id = rows.integer(1);
-            auto original = first_mapping.find(file_id);
-            const BCModule* file_of = original != first_mapping.end() ? original->second : nullptr;
+        std::map<int64_t, const BCModule*> inserted;
+        for (const auto& [id, start] : placed) {
+            const BCImageMapping& m = modules.at(id);
+            const BCModule* file_of = nullptr;
+            if (m.file != id) {
+                auto original = inserted.find(m.file);
+                if (original == inserted.end()) throw std::runtime_error("The project file is corrupted (module without its file)");
+                file_of = original->second;
+            }
+            store.insert_module((uint32_t)id, start, ends[id], m.name, m.path, file_of);
+            for (const auto& s : store.modules()) if (s->index == id) inserted[id] = s.get();
 
-            store.insert_module(id, rows.integer(2), rows.integer(3), rows.text(4), rows.text(5), file_of);
-            module_starts[id] = rows.integer(2);
-            for (const auto& m : store.modules()) if (m->index == id) first_mapping.emplace(file_id, m.get());
+            if (!files || file_of) continue;
+            auto stored = content.files.find(id);
+            if (stored == content.files.end() || !stored->second.has_crc) continue;     // no file was found
 
-            auto stored = stored_files.find(file_id);
-            if (file_of || stored == stored_files.end() || !stored->second.has_crc) continue;   // no file was found
-
-            const StoredFile& f = stored->second;
+            const BCImageFile& f = stored->second;
             try {
                 std::shared_ptr<MappedFile> file;
-                if (f.has_data) {
+                if (!f.data.empty()) {
                     file = std::make_shared<MappedFile>(unpack(f.data));
-
                 } else if (std::filesystem::exists(f.path)) {
                     file = std::make_shared<MappedFile>(f.path);
                     if (crc_of(*file) != f.crc)
                         sv.show_error(f.path + " has changed since the project was saved, its code may be wrong");
-                
-                    } else {
+                } else {
                     sv.show_error(f.path + " is missing, its code is not available");
                 }
-
-                if (file) data.files[id] = std::move(file);
-
+                if (file) (*files)[(uint32_t)id] = std::move(file);
             } catch (const std::runtime_error& e) {
                 sv.show_error(e.what());
             }
@@ -474,13 +582,11 @@ BCProjectData BCProject::load(BCStatusViewModel& sv, int trace_id) const {
         rows.bind((int64_t)BCObjectType::BasicBlock);
         while (rows.step()) {
             BCAddr address = (BCAddr)rows.integer(2);
-
             if (rows.integer(1) != BCLocation::NO_MODULE) {
                 auto module = module_starts.find(rows.integer(1));
                 if (module == module_starts.end()) throw std::runtime_error("The project file is corrupted (missing module)");
                 address += module->second;
             }
-
             check_id(store.insert_basic_block("", address).id, rows.integer(0));
         }
     }
@@ -553,36 +659,47 @@ BCProjectData BCProject::load(BCStatusViewModel& sv, int trace_id) const {
                 existing(id);
                 steps.push_back({ id, iterations.get<uint32_t>() });
             }
-            check_id(store.insert_loop("", steps.data(), steps.data() + steps.size()).id, rows.integer(0));
+            // Loops that came to have the same body are kept apart
+            check_id(store.insert_loop_unique("", steps.data(), steps.data() + steps.size()).id, rows.integer(0));
         }
     }
 
     sv.setup_job("Loading the trace", 1);
-    {
-        Statement rows(db_, "SELECT steps, threads FROM traces WHERE id = ?");
-        rows.bind((int64_t)trace_id);
-        if (!rows.step()) throw std::runtime_error("The project holds no trace");
+    for (BCImageTrace& t : content.traces) {
+        {
+            Statement rows(db_, "SELECT steps, threads FROM traces WHERE id = ?");
+            rows.bind(t.id);
+            if (!rows.step()) throw std::runtime_error("The project holds no trace");
 
-        const std::vector<uint8_t> bytes = unpack(rows.blob(0));
-        BCTrace trace;
-        trace.steps.reserve(bytes.size() / (sizeof(uint64_t) + sizeof(uint32_t)));
-        for (Reader r { bytes }; !r.done();) {
-            const BCObjectId id(r.get<uint64_t>());
-            const uint32_t iterations = r.get<uint32_t>();
-            existing(id);
-            if (iterations) trace.push_loop(id, iterations);
-            else trace.push_object(id);
+            const std::vector<uint8_t> bytes = unpack(rows.blob(0));
+            t.trace.steps.reserve(bytes.size() / (sizeof(uint64_t) + sizeof(uint32_t)));
+            for (Reader r { bytes }; !r.done();) {
+                const BCObjectId id(r.get<uint64_t>());
+                const uint32_t iterations = r.get<uint32_t>();
+                existing(id);
+                if (iterations) t.trace.push_loop(id, iterations);
+                else t.trace.push_object(id);
+            }
+            const std::vector<uint8_t> spans = rows.blob(1);
+            for (Reader r { spans }; !r.done();) {
+                const uint32_t thread = r.get<uint32_t>();
+                const uint64_t begin = r.get<uint64_t>();
+                const bool in_order = t.trace.threads.empty() ? begin == 0 : begin > t.trace.threads.back().begin;
+                if (!in_order || begin >= t.trace.size()) throw std::runtime_error("The project file is corrupted (bad threads)");
+                t.trace.threads.push_back({ (thread_counter_t)thread, (size_t)begin });
+            }
+            if (t.trace.threads.empty() && t.trace.size()) throw std::runtime_error("The project file is corrupted (no threads)");
         }
-        const std::vector<uint8_t> spans = rows.blob(1);
-        for (Reader r { spans }; !r.done();) {
-            const uint32_t thread = r.get<uint32_t>();
-            const uint64_t begin = r.get<uint64_t>();
-            const bool in_order = trace.threads.empty() ? begin == 0 : begin > trace.threads.back().begin;
-            if (!in_order || begin >= trace.size()) throw std::runtime_error("The project file is corrupted (bad threads)");
-            trace.threads.push_back({ (thread_counter_t)thread, (size_t)begin });
+
+        if (whole) {
+            Statement rows(db_, "SELECT source FROM traces WHERE id = ?");
+            rows.bind(t.id);
+            if (rows.step() && !rows.is_null(0)) t.source = rows.blob(0);
         }
-        if (trace.threads.empty() && trace.size()) throw std::runtime_error("The project file is corrupted (no threads)");
-        db.apply_trace(std::move(trace));
+    }
+    if (!whole) {
+        db.apply_trace(std::move(content.traces[0].trace));
+        content.traces.clear();     // the view holds the trace
     }
 
     {
@@ -594,16 +711,14 @@ BCProjectData BCProject::load(BCStatusViewModel& sv, int trace_id) const {
         while (rows.step()) db.comments[{ rows.integer(0), (uint64_t)rows.integer(1) }] = rows.text(2);
     }
 
-    return data;
+    return image;
 }
 
 bool BCProject::copy_source(std::vector<uint8_t>& out, bool& packed) const {
     Statement rows(db_, "SELECT source, source_packed FROM traces ORDER BY id LIMIT 1");
     if (!rows.step() || rows.is_null(0)) return false;
-
     out = rows.blob(0);
     packed = rows.integer(1) != 0;
-    
     return true;
 }
 
