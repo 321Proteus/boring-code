@@ -167,6 +167,17 @@ public:
     // Like that, but the files of the modules are left out, see BCProject::set_embedded
     void create_project(const std::string& path) { write_project(path, false); }
 
+    // Moves the work to a copy of the project at path (all of its traces), or makes the project if there is none
+    void save_project_as(const std::string& path) {
+        if (!project) {
+            create_project(path);
+            return;
+        }
+        
+        project->copy_to(path);
+        project = BCProject::open(path);
+    }
+
     void write_project(const std::string& path, bool embed) {
         if (!database) throw std::runtime_error("Nothing is loaded");
         

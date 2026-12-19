@@ -725,6 +725,31 @@ BCProjectImage BCProject::read(BCStatusViewModel& sv, int64_t layout, BCModuleFi
     return image;
 }
 
+void BCProject::copy_to(const std::string& target_path) const {
+    namespace fs = std::filesystem;
+    const fs::path target = fs::u8path(target_path);
+
+    std::error_code ignored;
+    if (fs::exists(target, ignored)) {
+        if (detect_type(target_path) != BCFileType::BCPROJECT)
+            throw std::runtime_error(target_path + " exists and is not a BoringCode project, it was not overwritten");
+        if (fs::equivalent(target, fs::u8path(path_), ignored)) return;
+    }
+
+    const std::string partial = target_path + ".partial";
+    fs::remove(fs::u8path(partial), ignored);
+
+    std::string quoted;
+    for (const char c : partial) quoted += c == '\'' ? std::string("''") : std::string(1, c);
+    try {
+        execute(db_, "VACUUM INTO '" + quoted + "'");
+    } catch (...) {
+        fs::remove(fs::u8path(partial), ignored);
+        throw;
+    }
+    fs::rename(fs::u8path(partial), target);
+}
+
 std::vector<BCFileEntry> BCProject::file_entries() const {
     std::vector<BCFileEntry> out;
     Statement rows(db_, "SELECT id, name, path, crc, length(data), origin FROM files ORDER BY id");

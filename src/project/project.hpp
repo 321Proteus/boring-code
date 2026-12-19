@@ -141,6 +141,9 @@ public:
     // Writes the image over the project, which stays open
     void replace(const BCDatabase& db, const BCProjectContent& content);
 
+    // Writes all of the project to another file, which is replaced if it is a project
+    void copy_to(const std::string& target) const;
+
     // Both are on disk when they return
     void set_name(BCObjectId id, const std::string& name);
     void set_comment(BCLocation location, const std::string& text);   // empty text removes it
