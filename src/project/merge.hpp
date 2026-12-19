@@ -16,6 +16,7 @@ struct BCImportStats {
     size_t loops = 0;
     size_t loops_shared = 0;
     size_t loops_new = 0;
+    size_t files_referenced = 0;    // module files this trace brought that the project only refers to, not holds
     size_t syscalls = 0;
     size_t exceptions = 0;
 };

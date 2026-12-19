@@ -109,8 +109,10 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
                 
                 if (file_id < 0 || lower(f.path) == lower(first.path)) file_id = id;
             }
-            if (file_id >= 0 && has_crc && !content.files[file_id].has_crc)
+            if (file_id >= 0 && has_crc && !content.files[file_id].has_crc) {
                 content.files[file_id] = make_image_file(first, found->second.get(), false);
+                if (content.files[file_id].data.empty()) stats.files_referenced++;
+            }
         }
 
         for (size_t k = 0; k < mappings.size(); k++) {
@@ -124,6 +126,7 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
                 if (file_id < 0) {
                     file_id = id;       // the first mapping gives the file its id
                     content.files[file_id] = make_image_file(first, has_crc ? found->second.get() : nullptr, false);
+                    if (has_crc && content.files[file_id].data.empty()) stats.files_referenced++;
                 }
                 modules_of_file[file_id].push_back(id);
 

@@ -421,6 +421,8 @@ public:
                 << "Loops:        " << s.loops << " used (" << s.loops_shared << " already known, "
                     << s.loops_new << " new)\n"
                 << "Syscalls:     " << s.syscalls << ", exceptions: " << s.exceptions << std::endl;
+            if (s.files_referenced)
+                std::cout << s.files_referenced << " new module file(s) are only referenced, not held by the project (see modules)" << std::endl;
         } catch (const std::exception& e) {
             std::cerr << "Error: " << e.what() << std::endl;
             return 0x8;

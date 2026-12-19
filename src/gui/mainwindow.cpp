@@ -740,8 +740,7 @@ void MainWindow::loadTraceAsync(QString path, BCWorker::LoadMode mode, QString f
 }
 
 void MainWindow::showImported(const BCImportStats& s) {
-    QMessageBox::information(this, "Trace imported",
-        QString("Added as trace %1\n\n"
+    QString text = QString("Added as trace %1\n\n"
             "Basic blocks: %2 (%3 already known, %4 new)\n"
             "Blocks: %5 used (%6 already known, %7 new)\n"
             "Blocks split because of this trace: %8\n"
@@ -752,7 +751,13 @@ void MainWindow::showImported(const BCImportStats& s) {
             .arg(s.blocks).arg(s.blocks_shared).arg(s.blocks - s.blocks_shared)
             .arg(s.blocks_split)
             .arg(s.loops).arg(s.loops_shared).arg(s.loops_new)
-            .arg(s.syscalls).arg(s.exceptions));
+            .arg(s.syscalls).arg(s.exceptions);
+
+    if (s.files_referenced)
+        text += QString("\n\n%1 new module file(s) are only referenced from where they were found, "
+            "not held by the project. Use Save project (Ctrl+S) to keep them in it.").arg(s.files_referenced);
+
+    QMessageBox::information(this, "Trace imported", text);
 }
 
 // Drops what refers to the loaded database, before it is replaced
