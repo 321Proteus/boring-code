@@ -2,7 +2,10 @@
 #include "model/system_module.hpp"
 #include "util/file_type.hpp"
 #include "util/hash.hpp"
+#include "format/format.h"
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <filesystem>
 #include <sqlite3.h>
 #include <stdexcept>
@@ -10,17 +13,19 @@
 
 namespace {
 
-constexpr int SCHEMA_VERSION = 3;
+constexpr int SCHEMA_VERSION = 4;
 
 const char* SCHEMA = R"sql(
     CREATE TABLE meta (key TEXT PRIMARY KEY, value);
-    CREATE TABLE modules (id INTEGER PRIMARY KEY, start INTEGER, end INTEGER, name TEXT, path TEXT,
-        file_id INTEGER, crc INTEGER, data BLOB);
+    CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT, path TEXT, crc INTEGER, data BLOB);
+    CREATE TABLE mappings (trace INTEGER, id INTEGER, file INTEGER, start INTEGER, end INTEGER, name TEXT, path TEXT,
+        PRIMARY KEY (trace, id));
     CREATE TABLE syscall_defs (id INTEGER PRIMARY KEY, sysnum INTEGER, name TEXT);
     CREATE TABLE syscalls (id INTEGER PRIMARY KEY, def_id INTEGER, gateway INTEGER, args BLOB, mems BLOB);
     CREATE TABLE exceptions (id INTEGER PRIMARY KEY, info BLOB);
-    CREATE TABLE objects (type INTEGER, id INTEGER, address INTEGER, members BLOB, iterations BLOB, PRIMARY KEY (type, id));
-    CREATE TABLE traces (id INTEGER PRIMARY KEY, name TEXT, steps BLOB, threads BLOB);
+    CREATE TABLE objects (type INTEGER, id INTEGER, module INTEGER, offset INTEGER, members BLOB, iterations BLOB,
+        PRIMARY KEY (type, id));
+    CREATE TABLE traces (id INTEGER PRIMARY KEY, name TEXT, source BLOB, source_packed INTEGER, steps BLOB, threads BLOB);
     CREATE TABLE names (object INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE comments (module INTEGER, offset INTEGER, text TEXT, PRIMARY KEY (module, offset));
 )sql";
@@ -170,6 +175,23 @@ std::vector<BCObjectId> unpack_ids(const std::vector<uint8_t>& packed) {
     return ids;
 }
 
+// The raw trace as lodaded (for reanalysis)
+void read_source(const std::string& path, const BCProject* previous, std::vector<uint8_t>& out, bool& packed) {
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+    if (!file) {
+        if (previous && previous->copy_source(out, packed)) return;
+        throw std::runtime_error("Cannot read the trace " + path + " to keep it in the project");
+    }
+
+    std::vector<uint8_t> raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    Header header {};
+    if (raw.size() >= sizeof(header)) std::memcpy(&header, raw.data(), sizeof(header));
+    const bool already = header.version >= 4 && header.flags != BC_FLAGS_UNSET && (header.flags & BC_FLAG_COMPRESSED);
+
+    packed = !already;
+    out = packed ? pack(raw) : std::move(raw);
+}
+
 } // namespace
 
 BCProject::BCProject(const std::string& path, int flags) : path_(path) {
@@ -186,7 +208,8 @@ BCProject::~BCProject() {
 }
 
 std::unique_ptr<BCProject> BCProject::create(const std::string& path, const std::string& trace_name,
-        const BCDatabase& db, const std::string& rules, const BCModuleFiles& files) {
+        const BCDatabase& db, const std::string& rules, const BCModuleFiles& files,
+        const std::string& source_path, const BCProject* previous) {
 
     namespace fs = std::filesystem;
     const fs::path target = fs::u8path(path);
@@ -198,7 +221,7 @@ std::unique_ptr<BCProject> BCProject::create(const std::string& path, const std:
     fs::remove(fs::u8path(partial));
     try {
         BCProject project(partial, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
-        project.write(trace_name, db, rules, files);
+        project.write(trace_name, db, rules, files, source_path, previous);
     } catch (...) {
         std::error_code ignored;
         fs::remove(fs::u8path(partial), ignored);
@@ -223,7 +246,7 @@ std::unique_ptr<BCProject> BCProject::open(const std::string& path) {
 }
 
 void BCProject::write(const std::string& trace_name, const BCDatabase& db, const std::string& rules,
-        const BCModuleFiles& files) {
+        const BCModuleFiles& files, const std::string& source_path, const BCProject* previous) {
 
     const BCObjectStore& store = db.store;
 
@@ -240,10 +263,11 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
     }
 
     {
-        Statement insert(db_, "INSERT INTO modules VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        Statement insert(db_, "INSERT INTO files VALUES (?, ?, ?, ?, ?)");
         for (const auto& m : store.modules()) {
-            insert.bind((int64_t)m->index).bind((int64_t)m->start).bind((int64_t)m->end)
-                .bind(m->name).bind(m->path).bind((int64_t)m->file_index);
+            if (m->index != m->file_index) continue;
+
+            insert.bind((int64_t)m->index).bind(m->name).bind(m->path);
 
             auto file = files.find(m->file_index);
             if (file == files.end()) {
@@ -251,9 +275,7 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
             } else {
                 const uint32_t crc = crc_of(*file->second);
                 insert.bind((int64_t)crc);
-                // A second mapping uses the file of the first
-                if (m->index == m->file_index && needs_embedding(*m, crc))
-                    insert.bind(pack(file->second->data(), file->second->size()));
+                if (needs_embedding(*m, crc)) insert.bind(pack(file->second->data(), file->second->size()));
                 else insert.bind_null();
             }
             insert.run();
@@ -302,23 +324,31 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
     }
 
     {
-        Statement insert(db_, "INSERT INTO objects VALUES (?, ?, ?, ?, ?)");
+        Statement insert(db_, "INSERT INTO objects VALUES (?, ?, ?, ?, ?, ?)");
         auto head = [&](const BCObject& o) -> Statement& {
             return insert.bind((int64_t)o.id.type()).bind((int64_t)o.id.index());
         };
-        for (const auto& b : store.basic_blocks()) head(*b).bind((int64_t)b->address).bind_null().bind_null().run();
+
+        // Code is kept as a place in a module, as the module can be somewhere else in another trace
+        for (const auto& b : store.basic_blocks()) {
+            const BCLocation where = db.location_of(b->address);
+            head(*b).bind(where.module).bind((int64_t)where.offset).bind_null().bind_null().run();
+        }
+
         for (const auto& b : store.blocks()) {
             std::vector<BCObjectId> members;
             for (const BCObject* m : b->members) members.push_back(m->id);
-            head(*b).bind_null().bind(pack_ids(members)).bind_null().run();
+            head(*b).bind_null().bind_null().bind(pack_ids(members)).bind_null().run();
         }
+
         for (const auto& l : store.loops()) {
             std::vector<uint8_t> iterations;
             for (const uint32_t count : l->body_iterations) put(iterations, count);
-            head(*l).bind_null().bind(pack_ids(l->raw_body)).bind(pack(iterations)).run();
+            head(*l).bind_null().bind_null().bind(pack_ids(l->raw_body)).bind(pack(iterations)).run();
         }
     }
 
+    int64_t trace_id = 0;
     {
         std::vector<uint8_t> steps;
         steps.reserve(db.trace.size() * (sizeof(uint64_t) + sizeof(uint32_t)));
@@ -332,8 +362,20 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
             put(threads, (uint32_t)span.thread);
             put(threads, (uint64_t)span.begin);
         }
-        Statement insert(db_, "INSERT INTO traces (name, steps, threads) VALUES (?, ?, ?)");
-        insert.bind(trace_name).bind(pack(steps)).bind(threads).run();
+        std::vector<uint8_t> source;
+        bool source_packed = false;
+        read_source(source_path, previous, source, source_packed);
+
+        Statement insert(db_, "INSERT INTO traces (name, source, source_packed, steps, threads) VALUES (?, ?, ?, ?, ?)");
+        insert.bind(trace_name).bind(source).bind((int64_t)source_packed).bind(pack(steps)).bind(threads).run();
+        trace_id = sqlite3_last_insert_rowid(db_);
+    }
+
+    {
+        Statement insert(db_, "INSERT INTO mappings VALUES (?, ?, ?, ?, ?, ?, ?)");
+        for (const auto& m : store.modules())
+            insert.bind(trace_id).bind((int64_t)m->index).bind((int64_t)m->file_index).bind((int64_t)m->start)
+                .bind((int64_t)m->end).bind(m->name).bind(m->path).run();
     }
 
     for (const auto& [id, name] : db.user_names) set_name(id, name);
@@ -342,7 +384,7 @@ void BCProject::write(const std::string& trace_name, const BCDatabase& db, const
     execute(db_, "COMMIT");
 }
 
-BCProjectData BCProject::load(BCStatusViewModel& sv) const {
+BCProjectData BCProject::load(BCStatusViewModel& sv, int trace_id) const {
 
     BCProjectData data;
     data.database = std::make_unique<BCDatabase>();
@@ -360,34 +402,50 @@ BCProjectData BCProject::load(BCStatusViewModel& sv) const {
     }
 
     sv.setup_job("Loading modules", 1);
+    std::map<int64_t, BCAddr> module_starts;
     {
-        Statement rows(db_, "SELECT id, start, end, name, path, file_id, crc, data FROM modules ORDER BY id");
-        std::map<uint32_t, const BCModule*> by_id;
+        struct StoredFile { std::string name, path; bool has_crc; uint32_t crc; bool has_data; std::vector<uint8_t> data; };
+        std::map<int64_t, StoredFile> stored_files;
+
+        Statement files(db_, "SELECT id, name, path, crc, data FROM files");
+        while (files.step()) {
+            stored_files[files.integer(0)] = { files.text(1), files.text(2), !files.is_null(3), (uint32_t)files.integer(3),
+                !files.is_null(4), files.is_null(4) ? std::vector<uint8_t>() : files.blob(4) };
+        }
+
+        std::map<int64_t, const BCModule*> first_mapping;   // by file
+        Statement rows(db_, "SELECT id, file, start, end, name, path FROM mappings WHERE trace = ? ORDER BY id");
+        rows.bind((int64_t)trace_id);
         while (rows.step()) {
-            const uint32_t id = (uint32_t)rows.integer(0), file_id = (uint32_t)rows.integer(5);
-            const BCModule* file_of = nullptr;
-            if (file_id != id) {
-                auto original = by_id.find(file_id);
-                if (original != by_id.end()) file_of = original->second;
-            }
-            store.insert_module(id, rows.integer(1), rows.integer(2), rows.text(3), rows.text(4), file_of);
-            for (const auto& m : store.modules()) if (m->index == id) by_id[id] = m.get();
+            const uint32_t id = (uint32_t)rows.integer(0);
+            const int64_t file_id = rows.integer(1);
+            auto original = first_mapping.find(file_id);
+            const BCModule* file_of = original != first_mapping.end() ? original->second : nullptr;
 
-            if (file_of || rows.is_null(6)) continue;    // a second mapping, or no file was found
+            store.insert_module(id, rows.integer(2), rows.integer(3), rows.text(4), rows.text(5), file_of);
+            module_starts[id] = rows.integer(2);
+            for (const auto& m : store.modules()) if (m->index == id) first_mapping.emplace(file_id, m.get());
 
-            const std::string path = rows.text(4);
+            auto stored = stored_files.find(file_id);
+            if (file_of || stored == stored_files.end() || !stored->second.has_crc) continue;   // no file was found
+
+            const StoredFile& f = stored->second;
             try {
                 std::shared_ptr<MappedFile> file;
-                if (!rows.is_null(7)) {
-                    file = std::make_shared<MappedFile>(unpack(rows.blob(7)));
-                } else if (std::filesystem::exists(path)) {
-                    file = std::make_shared<MappedFile>(path);
-                    if (crc_of(*file) != (uint32_t)rows.integer(6))
-                        sv.show_error(path + " has changed since the project was saved, its code may be wrong");
-                } else {
-                    sv.show_error(path + " is missing, its code is not available");
+                if (f.has_data) {
+                    file = std::make_shared<MappedFile>(unpack(f.data));
+
+                } else if (std::filesystem::exists(f.path)) {
+                    file = std::make_shared<MappedFile>(f.path);
+                    if (crc_of(*file) != f.crc)
+                        sv.show_error(f.path + " has changed since the project was saved, its code may be wrong");
+                
+                    } else {
+                    sv.show_error(f.path + " is missing, its code is not available");
                 }
+
                 if (file) data.files[id] = std::move(file);
+
             } catch (const std::runtime_error& e) {
                 sv.show_error(e.what());
             }
@@ -412,9 +470,19 @@ BCProjectData BCProject::load(BCStatusViewModel& sv) const {
     };
 
     {
-        Statement rows(db_, "SELECT id, address FROM objects WHERE type = ? ORDER BY id");
+        Statement rows(db_, "SELECT id, module, offset FROM objects WHERE type = ? ORDER BY id");
         rows.bind((int64_t)BCObjectType::BasicBlock);
-        while (rows.step()) check_id(store.insert_basic_block("", rows.integer(1)).id, rows.integer(0));
+        while (rows.step()) {
+            BCAddr address = (BCAddr)rows.integer(2);
+
+            if (rows.integer(1) != BCLocation::NO_MODULE) {
+                auto module = module_starts.find(rows.integer(1));
+                if (module == module_starts.end()) throw std::runtime_error("The project file is corrupted (missing module)");
+                address += module->second;
+            }
+
+            check_id(store.insert_basic_block("", address).id, rows.integer(0));
+        }
     }
 
     {
@@ -491,7 +559,8 @@ BCProjectData BCProject::load(BCStatusViewModel& sv) const {
 
     sv.setup_job("Loading the trace", 1);
     {
-        Statement rows(db_, "SELECT steps, threads FROM traces ORDER BY id LIMIT 1");
+        Statement rows(db_, "SELECT steps, threads FROM traces WHERE id = ?");
+        rows.bind((int64_t)trace_id);
         if (!rows.step()) throw std::runtime_error("The project holds no trace");
 
         const std::vector<uint8_t> bytes = unpack(rows.blob(0));
@@ -526,6 +595,16 @@ BCProjectData BCProject::load(BCStatusViewModel& sv) const {
     }
 
     return data;
+}
+
+bool BCProject::copy_source(std::vector<uint8_t>& out, bool& packed) const {
+    Statement rows(db_, "SELECT source, source_packed FROM traces ORDER BY id LIMIT 1");
+    if (!rows.step() || rows.is_null(0)) return false;
+
+    out = rows.blob(0);
+    packed = rows.integer(1) != 0;
+    
+    return true;
 }
 
 void BCProject::set_name(BCObjectId id, const std::string& name) {

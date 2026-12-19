@@ -26,6 +26,7 @@ private:
     BCModuleFiles module_files;
     std::string own_rules;
     std::string trace_name;
+    std::string trace_path;     // empty for a project
 public:
 
     std::unique_ptr<BCDatabase> database;
@@ -84,6 +85,7 @@ public:
 
         adopt(std::move(db), std::move(registry), std::move(files), std::move(rules), path + ".rules", sv);
         trace_name = std::filesystem::u8path(path).filename().u8string();
+        trace_path = path;
         project.reset();
     }
 
@@ -106,12 +108,13 @@ public:
         adopt(std::move(stored.database), std::move(registry), std::move(stored.files), std::move(stored.rules),
             path + " (rules)", sv);
         project = std::move(opened);
+        trace_path.clear();
     }
 
     // From here on the session works on the project: later names and comments are written to it at once
     void save_project(const std::string& path) {
         if (!database) throw std::runtime_error("Nothing is loaded");
-        project = BCProject::create(path, trace_name, *database, own_rules, module_files);
+        project = BCProject::create(path, trace_name, *database, own_rules, module_files, trace_path, project.get());
     }
 
     void take(Session&& loaded) {
@@ -122,6 +125,7 @@ public:
         module_files = std::move(loaded.module_files);
         own_rules = std::move(loaded.own_rules);
         trace_name = std::move(loaded.trace_name);
+        trace_path = std::move(loaded.trace_path);
         checksum = loaded.checksum;
     }
 
