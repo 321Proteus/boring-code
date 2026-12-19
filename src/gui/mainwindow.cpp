@@ -633,7 +633,8 @@ void MainWindow::loadTraceAsync(QString path, BCWorker::LoadMode mode, QString f
             ui->TraceView->setColumnHidden(TraceModel::THREAD_COLUMN, !threaded);
             save_action->setEnabled(true);
             refreshTraceBox();
-            setWindowTitle(session.project ? "BoringCode - " + QFileInfo(path).fileName() : QString("BoringCode"));
+            setWindowTitle(session.project ? "BoringCode - " + QFileInfo(QString::fromStdString(session.project->path())).fileName()
+                : QString("BoringCode"));
             featured_panel->setEntries(*session.database, session.featured);
             address_panel->setDatabase(*session.database, session.provider_registry.get());
             connect(ui->TraceView->selectionModel(), &QItemSelectionModel::selectionChanged,

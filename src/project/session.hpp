@@ -69,9 +69,53 @@ public:
         return data.find(key) != data.end();
     }
 
+    static std::string project_path_for(const std::string& trace) {
+        return std::filesystem::u8path(trace).replace_extension(".bcproj").u8string();
+    }
+
+    // Opens the project next to the trace if it has this trace, or loads the trace and makes a project for it
     void load_trace(const std::string& path, BCStatusViewModel* model = nullptr) {
 
         BCStatusViewModel& sv = model ? *model : *status_view;
+        const std::string project_file = project_path_for(path);
+        bool occupied = false;      // there is something at the project path that must not be overwritten
+
+        if (std::filesystem::exists(std::filesystem::u8path(project_file))) {
+            try {
+                const BCTraceSource source = fingerprint_of(path);
+                std::unique_ptr<BCProject> existing = BCProject::open(project_file);
+
+                for (const BCTraceInfo& info : existing->trace_infos()) {
+                    if (!source.size || info.source.size != source.size || info.source.crc != source.crc) continue;
+
+                    if (existing->analysis_version() != BC_ANALYSIS_VERSION)
+                        sv.show_error(project_file + " was made by an older analysis. It is opened as it is");
+                    existing.reset();
+                    open_project(project_file, model, info.id);
+                    return;
+                }
+                sv.show_error(project_file + " does not hold this trace. The trace is shown without a project, "
+                    "use the add trace function to put it into that project");
+            } catch (const std::exception& e) {
+                sv.show_error(project_file + " cannot be used: " + e.what() + ". The trace is shown without a project");
+            }
+            occupied = true;
+        }
+
+        load_trace_only(path, sv);
+        if (occupied) return;
+
+        sv.setup_job("Saving the project", 1);
+        try {
+            write_project(project_file, false);
+        } catch (const std::exception& e) {
+            sv.show_error("Failed to save a project to " + project_file + " (" + e.what()
+                + "). Please choose another location using the save button or Ctrl+S");
+        }
+        sv.update_job_progress(1);
+    }
+
+    void load_trace_only(const std::string& path, BCStatusViewModel& sv) {
 
         auto db = std::make_unique<BCDatabase>(load_database(path, sv));
         BCModuleFiles files;
@@ -119,7 +163,9 @@ public:
     }
 
     // From here on the session works on the project: later names and comments are written to it at once
-    void save_project(const std::string& path) {
+    void save_project(const std::string& path) { write_project(path, true); }
+
+    void write_project(const std::string& path, bool embed) {
         if (!database) throw std::runtime_error("Nothing is loaded");
         
         BCTraceSource source;
@@ -130,7 +176,7 @@ public:
         }
 
         project = BCProject::create(path, *database,
-            make_content(trace_name, *database, own_rules, module_files, source, true));
+            make_content(trace_name, *database, own_rules, module_files, source, embed));
         trace_id = project->traces().front().first;
     }
 
