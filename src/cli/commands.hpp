@@ -399,6 +399,94 @@ public:
     const std::string helpText = "Display a specific amount of blocks from the code execution trace at a given offset";
 };
 
+class AddTraceCommand : public Command {
+public:
+    int exec(const CommandArgs& args, Session& sess) override {
+        const std::string path = trimmed(args.raw);
+        if (path.empty()) {
+            std::cerr << "No path has been provided!" << std::endl;
+            return 0x1;
+        }
+        if (!sess.project) {
+            std::cerr << "Save the trace as a project first (saveproject)" << std::endl;
+            return 0x3;
+        }
+
+        try {
+            const BCImportStats s = sess.add_trace(path);
+            std::cout << "\nImported as trace " << s.trace_id << "\n"
+                << "Basic blocks: " << s.basic_blocks << " (" << s.basic_blocks_shared << " already known)\n"
+                << "Blocks:       " << s.blocks << " used (" << s.blocks_shared << " already known, "
+                    << s.blocks_new << " new), " << s.blocks_split << " split\n"
+                << "Loops:        " << s.loops << " used (" << s.loops_shared << " already known, "
+                    << s.loops_new << " new)\n"
+                << "Syscalls:     " << s.syscalls << ", exceptions: " << s.exceptions << std::endl;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+        return 0x0;
+    }
+
+    std::any output() const override { return NULL; }
+
+    const std::string helpText = "Add a trace of the same program to the project";
+};
+
+class VerifyCommand : public Command {
+public:
+    int exec(const CommandArgs& args, Session& sess) override {
+        const std::string path = trimmed(args.raw);
+        if (!sess.database || path.empty()) {
+            std::cerr << "Load a trace or a project, and give the trace file to compare it with" << std::endl;
+            return 0x3;
+        }
+
+        try {
+            const std::string difference = verify_trace(*sess.database, path, *sess.status_view);
+            std::cout << "\n" << (difference.empty() ? "The shown trace is exactly the trace file" : "DIFFERENT: " + difference) << std::endl;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+        return 0x0;
+    }
+
+    std::any output() const override { return NULL; }
+
+    const std::string helpText = "Check the shown trace against a trace file";
+};
+
+// Without a number, lists the traces of the project
+class UseTraceCommand : public Command {
+public:
+    int exec(const CommandArgs& args, Session& sess) override {
+        if (!sess.project) {
+            std::cerr << "There is no project" << std::endl;
+            return 0x3;
+        }
+
+        const std::string text = trimmed(args.raw);
+        try {
+            if (text.empty()) {
+                for (const auto& [id, name] : sess.project->traces())
+                    std::cout << (id == sess.trace_id ? "* " : "  ") << id << "\t" << name << std::endl;
+            } else {
+                sess.select_trace(std::stoll(text));
+                std::cout << "\nShowing trace " << text << std::endl;
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+            return 0x8;
+        }
+        return 0x0;
+    }
+
+    std::any output() const override { return NULL; }
+
+    const std::string helpText = "Show another trace of the project, or list them";
+};
+
 const std::map<std::string, std::string> short_names = {
     { "lt", "loadtrace" },
     { "c", "clear" },
@@ -408,7 +496,9 @@ const std::map<std::string, std::string> short_names = {
     { "o", "openproject" },
     { "rn", "rename" },
     { "cm", "comment" },
-    { "tr", "trace" }
+    { "tr", "trace" },
+    { "at", "addtrace" },
+    { "ut", "usetrace" }
     // { "h", "help" }
 };
 
@@ -423,7 +513,10 @@ const std::map<std::string, std::shared_ptr<Command>> commands = {
     { "block", std::make_shared<BlockDetailsCommand>() },
     { "address", std::make_shared<AddressCommand>() },
     { "trace", std::make_shared<TraceCommand>() },
-    { "threads", std::make_shared<ThreadsCommand>() }
+    { "threads", std::make_shared<ThreadsCommand>() },
+    { "addtrace", std::make_shared<AddTraceCommand>() },
+    { "usetrace", std::make_shared<UseTraceCommand>() },
+    { "verify", std::make_shared<VerifyCommand>() }
     // { "help", std::make_shared<HelpCommand>() }
 };
 
