@@ -3,6 +3,14 @@
 #include "util/file_type.hpp"
 #include "util/hash.hpp"
 #include "format/format.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <exception>
+#include <functional>
+#include <mutex>
+#include <system_error>
+#include <thread>
 #include <cstring>
 #include <filesystem>
 #include <sqlite3.h>
@@ -136,6 +144,102 @@ std::vector<uint8_t> pack(const uint8_t* data, size_t size) {
 
 std::vector<uint8_t> pack(const std::vector<uint8_t>& data) { return pack(data.data(), data.size()); }
 
+// Like pack, for data too large to do on one thread or to hold unpacked. fill(from, size, out) writes that part of it.
+// The blocks are compressed on their own and joined, which makes an ordinary zlib stream. Block borders are at
+// multiples of unit. progress is called with the packed part of size, on this thread
+std::vector<uint8_t> pack_blocks(uint64_t size, size_t unit, const std::function<void(uint64_t, size_t, uint8_t*)>& fill,
+        const std::function<void(uint64_t)>& progress) {
+
+    struct Block { std::vector<uint8_t> packed; uLong adler = 0; size_t size = 0; };
+
+    const uint64_t block_size = (4u << 20) / unit * unit;
+    std::vector<Block> blocks((size_t)std::max<uint64_t>(1, (size + block_size - 1) / block_size));
+
+    std::atomic<size_t> next { 0 };
+    std::atomic<uint64_t> done { 0 };
+    std::exception_ptr failure;
+    std::mutex failure_lock;
+
+    auto work = [&]() {
+        try {
+            std::vector<uint8_t> raw;
+            for (size_t k = next++; k < blocks.size(); k = next++) {
+                Block& block = blocks[k];
+                const uint64_t from = k * block_size;
+                block.size = (size_t)std::min<uint64_t>(block_size, size - from);
+                raw.resize(block.size);
+                fill(from, block.size, raw.data());
+                block.adler = adler32(adler32(0L, Z_NULL, 0), raw.data(), (uInt)block.size);
+
+                z_stream z {};
+                if (deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+                    throw std::runtime_error("Compression failed");
+                std::vector<uint8_t> out;
+                int result = Z_MEM_ERROR;
+                try {
+                    out.resize(deflateBound(&z, (uLong)block.size) + 16);       // and the flush marker
+                    z.next_in = raw.data();
+                    z.avail_in = (uInt)block.size;
+                    z.next_out = out.data();
+                    z.avail_out = (uInt)out.size();
+                    result = deflate(&z, k + 1 == blocks.size() ? Z_FINISH : Z_SYNC_FLUSH);
+                } catch (...) {
+                    deflateEnd(&z);
+                    throw;
+                }
+                const bool complete = result == (k + 1 == blocks.size() ? Z_STREAM_END : Z_OK) && !z.avail_in && z.avail_out;
+                out.resize(out.size() - z.avail_out);
+                deflateEnd(&z);
+                if (!complete) throw std::runtime_error("Compression failed");
+
+                block.packed.assign(out.begin(), out.end());
+                done += block.size;
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(failure_lock);
+            if (!failure) failure = std::current_exception();
+            next = blocks.size();
+        }
+    };
+
+    const size_t threads = std::min<size_t>(blocks.size(), std::max(1u, std::thread::hardware_concurrency()));
+    if (threads == 1) {
+        work();
+    } else {
+        std::atomic<size_t> running { threads };
+        std::vector<std::thread> pool;
+        try {
+            for (size_t t = 0; t < threads; t++) pool.emplace_back([&]() { work(); running--; });
+        } catch (const std::system_error&) {        // go on with those that could be started
+            running -= threads - pool.size();
+            if (pool.empty()) work();
+        }
+        while (running) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            progress(done);
+        }
+        for (std::thread& thread : pool) thread.join();
+    }
+    if (failure) std::rethrow_exception(failure);
+    progress(size);
+
+    size_t total = sizeof(uint64_t) + 2 + 4;
+    for (const Block& block : blocks) total += block.packed.size();
+    std::vector<uint8_t> out;
+    out.reserve(total);
+    put(out, size);
+    out.push_back(0x78);
+    out.push_back(0x9C);
+    uLong adler = adler32(0L, Z_NULL, 0);
+    for (Block& block : blocks) {
+        out.insert(out.end(), block.packed.begin(), block.packed.end());
+        adler = adler32_combine(adler, block.adler, (z_off_t)block.size);
+        std::vector<uint8_t>().swap(block.packed);
+    }
+    for (int shift = 24; shift >= 0; shift -= 8) out.push_back((uint8_t)(adler >> shift));
+    return out;
+}
+
 std::vector<uint8_t> unpack(const std::vector<uint8_t>& in) {
     Reader r { in };
     const uint64_t size = r.get<uint64_t>();
@@ -143,10 +247,26 @@ std::vector<uint8_t> unpack(const std::vector<uint8_t>& in) {
     if (size > (uint64_t)in.size() * 1100) throw std::runtime_error("The project file is corrupted (bad size)");
 
     std::vector<uint8_t> out(size);
-    uLongf length = (uLongf)size;
-    const Bytef* source = in.data() + sizeof(uint64_t);
-    if (uncompress(out.data(), &length, source, (uLong)(in.size() - sizeof(uint64_t))) != Z_OK || length != size)
-        throw std::runtime_error("The project file is corrupted (bad compressed data)");
+
+    // In parts, as zlib counts in 32 bits
+    z_stream z {};
+    if (inflateInit(&z) != Z_OK) throw std::runtime_error("Decompression failed");
+    constexpr size_t PART = 1u << 30;
+    size_t read = sizeof(uint64_t), written = 0;
+    uint8_t none = 0;
+    int result = Z_OK;
+    while (result == Z_OK) {
+        const uInt give = (uInt)std::min(PART, in.size() - read), room = (uInt)std::min(PART, out.size() - written);
+        z.next_in = const_cast<Bytef*>(in.data() + read);
+        z.avail_in = give;
+        z.next_out = room ? out.data() + written : &none;
+        z.avail_out = room;
+        result = inflate(&z, Z_NO_FLUSH);
+        read += give - z.avail_in;
+        written += room - z.avail_out;
+    }
+    inflateEnd(&z);
+    if (result != Z_STREAM_END || written != size) throw std::runtime_error("The project file is corrupted (bad compressed data)");
     return out;
 }
 
@@ -249,7 +369,7 @@ BCProject::~BCProject() {
 }
 
 std::unique_ptr<BCProject> BCProject::create(const std::string& path, const BCDatabase& db,
-        const BCProjectContent& content) {
+        const BCProjectContent& content, const BCSaveProgress& progress) {
 
     namespace fs = std::filesystem;
     const fs::path target = fs::u8path(path);
@@ -261,7 +381,7 @@ std::unique_ptr<BCProject> BCProject::create(const std::string& path, const BCDa
     fs::remove(fs::u8path(partial));
     try {
         BCProject project(partial, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
-        project.write(db, content);
+        project.write(db, content, progress);
     } catch (...) {
         std::error_code ignored;
         fs::remove(fs::u8path(partial), ignored);
@@ -272,14 +392,14 @@ std::unique_ptr<BCProject> BCProject::create(const std::string& path, const BCDa
     return open(path);
 }
 
-void BCProject::replace(const BCDatabase& db, const BCProjectContent& content) {
+void BCProject::replace(const BCDatabase& db, const BCProjectContent& content, const BCSaveProgress& progress) {
     namespace fs = std::filesystem;
 
     const std::string partial = path_ + ".partial";
     fs::remove(fs::u8path(partial));
     try {
         BCProject project(partial, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
-        project.write(db, content);
+        project.write(db, content, progress);
     } catch (...) {
         std::error_code ignored;
         fs::remove(fs::u8path(partial), ignored);
@@ -315,9 +435,22 @@ std::vector<std::pair<int64_t, std::string>> BCProject::traces() const {
     return out;
 }
 
-void BCProject::write(const BCDatabase& db, const BCProjectContent& content) {
+void BCProject::write(const BCDatabase& db, const BCProjectContent& content, const BCSaveProgress& progress) {
 
     const BCObjectStore& store = db.store;
+
+    // Counted in bytes to pack. A row takes about as long as packing ROW_WORK bytes
+    constexpr uint64_t ROW_WORK = 4096;
+    constexpr size_t STEP_SIZE = sizeof(uint64_t) + sizeof(uint32_t);
+    uint64_t total = ROW_WORK * (store.syscalls().size() + store.basic_blocks().size() + store.blocks().size() + store.loops().size()) + 1;
+    for (const BCImageTrace& t : content.traces) total += t.trace.size() * STEP_SIZE;
+    uint64_t done = 0, reported = 0;
+    auto report = [&](uint64_t now) {
+        // The last bit is left for writing it to the disk
+        const uint64_t permille = now * 980 / total;
+        if (progress && permille > reported) progress(reported = permille);
+    };
+    auto row_done = [&]() { report(done += ROW_WORK); };
 
     execute(db_, "BEGIN");
     execute(db_, "PRAGMA application_id = " + std::to_string(BC_PROJECT_APPLICATION_ID));
@@ -373,6 +506,7 @@ void BCProject::write(const BCDatabase& db, const BCProjectContent& content) {
             }
             insert.bind((int64_t)s->id.index()).bind((int64_t)s->def_id).bind((int64_t)s->gateway)
                 .bind(args).bind(mems).run();
+            row_done();
         }
     }
 
@@ -394,27 +528,36 @@ void BCProject::write(const BCDatabase& db, const BCProjectContent& content) {
         for (const auto& b : store.basic_blocks()) {
             const BCLocation where = db.location_of(b->address);
             head(*b).bind(where.module).bind((int64_t)where.offset).bind_null().bind_null().run();
+            row_done();
         }
         for (const auto& b : store.blocks()) {
             std::vector<BCObjectId> members;
             for (const BCObject* m : b->members) members.push_back(m->id);
             head(*b).bind_null().bind_null().bind(pack_ids(members)).bind_null().run();
+            row_done();
         }
         for (const auto& l : store.loops()) {
             std::vector<uint8_t> iterations;
             for (const uint32_t count : l->body_iterations) put(iterations, count);
             head(*l).bind_null().bind_null().bind(pack_ids(l->raw_body)).bind(pack(iterations)).run();
+            row_done();
         }
     }
 
     for (const BCImageTrace& t : content.traces) {
-        std::vector<uint8_t> steps;
-        steps.reserve(t.trace.size() * (sizeof(uint64_t) + sizeof(uint32_t)));
-        for (const BCTraceStep& step : t.trace.steps) {
-            const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&step);
-            put(steps, get_id(step).raw);
-            put(steps, loop ? loop->iterations : (uint32_t)0);    // 0: not a loop instance
-        }
+        const uint64_t steps_size = (uint64_t)t.trace.size() * STEP_SIZE;
+        const std::vector<uint8_t> steps = pack_blocks(steps_size, STEP_SIZE, [&](uint64_t from, size_t size, uint8_t* out) {
+            for (size_t i = (size_t)(from / STEP_SIZE), end = i + size / STEP_SIZE; i < end; i++, out += STEP_SIZE) {
+                const BCTraceStep& step = t.trace.steps[i];
+                const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&step);
+                const uint64_t id = get_id(step).raw;
+                const uint32_t iterations = loop ? loop->iterations : 0;    // 0: not a loop instance
+                std::memcpy(out, &id, sizeof(id));
+                std::memcpy(out + sizeof(id), &iterations, sizeof(iterations));
+            }
+        }, [&](uint64_t packed) { report(done + packed); });
+        done += steps_size;
+
         std::vector<uint8_t> threads;
         for (const BCThreadSpan& span : t.trace.threads) {
             put(threads, (uint32_t)span.thread);
@@ -424,7 +567,7 @@ void BCProject::write(const BCDatabase& db, const BCProjectContent& content) {
         Statement insert(db_, "INSERT INTO traces (id, name, source_path, source_size, source_crc, steps, threads) VALUES (?, ?, ?, ?, ?, ?, ?)");
         if (t.id > 0) insert.bind(t.id);
         else insert.bind_null();
-        insert.bind(t.name).bind(t.source.path).bind(t.source.size).bind((int64_t)t.source.crc).bind(pack(steps)).bind(threads).run();
+        insert.bind(t.name).bind(t.source.path).bind(t.source.size).bind((int64_t)t.source.crc).bind(steps).bind(threads).run();
         const int64_t id = t.id > 0 ? t.id : sqlite3_last_insert_rowid(db_);
 
         Statement mapping(db_, "INSERT INTO mappings VALUES (?, ?, ?, ?, ?, ?, ?)");
@@ -437,6 +580,7 @@ void BCProject::write(const BCDatabase& db, const BCProjectContent& content) {
     for (const auto& [location, text] : db.comments) set_comment(location, text);
 
     execute(db_, "COMMIT");
+    if (progress) progress(1000);
 }
 
 BCProjectData BCProject::load(BCStatusViewModel& sv, int64_t trace_id) const {
