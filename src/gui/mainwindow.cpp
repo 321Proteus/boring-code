@@ -22,6 +22,8 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QLocale>
+#include <QRegularExpression>
 #include <QMenu>
 #include <QMessageBox>
 #include <QThread>
@@ -120,6 +122,37 @@ MainWindow::MainWindow(Session& sess, QWidget *parent)
     selectors->addWidget(trace_box);
     selectors->addWidget(thread_box);
     selectors->addStretch();
+
+    page_bar = new QWidget(this);
+    QHBoxLayout* pages = new QHBoxLayout(page_bar);
+    pages->setContentsMargins(0, 0, 0, 0);
+    page_previous = new QToolButton(page_bar);
+    page_previous->setText("<");
+    page_previous->setToolTip("Previous page");
+    page_label = new QLabel(page_bar);
+    page_next = new QToolButton(page_bar);
+    page_next->setText(">");
+    page_next->setToolTip("Next page");
+    page_row = new QLineEdit(page_bar);
+    page_row->setPlaceholderText("Go to row");
+    page_row->setMaximumWidth(110);
+    for (QWidget* w : std::initializer_list<QWidget*> { page_previous, page_label, page_next, page_row }) pages->addWidget(w);
+    page_bar->hide();
+    selectors->addWidget(page_bar);
+
+    connect(page_previous, &QToolButton::clicked, this, [this]() {
+        if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model()); model && model->firstShownRow())
+            showPage(model->firstShownRow() - 1, false);
+    });
+    connect(page_next, &QToolButton::clicked, this, [this]() {
+        if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model()))
+            showPage(model->firstShownRow() + TraceModel::PAGE_ROWS, false);
+    });
+    connect(page_row, &QLineEdit::returnPressed, this, [this]() {
+        bool valid = false;
+        const quint64 row = page_row->text().remove(QRegularExpression("[\\s,.]")).toULongLong(&valid);
+        if (valid && row) showPage(row - 1, true);
+    });
     ui->rightLayout->insertLayout(ui->rightLayout->indexOf(ui->TraceView->parentWidget()), selectors);
 
     connect(trace_box, &QComboBox::activated, this, [this](int index) {
@@ -689,6 +722,7 @@ void MainWindow::loadTraceAsync(QString path, BCWorker::LoadMode mode, QString f
 
             session.trace_view->show_trace(session.database.get());
             if (auto* model = qobject_cast<TraceModel*>(ui->TraceView->model())) {
+                connect(model, &QAbstractItemModel::modelReset, this, &MainWindow::updatePageBar);
                 model->setProviders(session.provider_registry.get());
                 model->rename = [this](BCObjectId id, const std::string& name) {
                     try {
@@ -772,6 +806,34 @@ void MainWindow::detachViews() {
     ui->DetailsView->clear();
     selection = {};
     simplified.reset();
+}
+
+void MainWindow::updatePageBar() {
+    auto* model = qobject_cast<TraceModel*>(ui->TraceView->model());
+    const bool paged = model && model->paged();
+    page_bar->setVisible(paged);
+    if (!paged) return;
+
+    const quint64 first = model->firstShownRow(), end = first + model->rowCount(), total = model->totalRows();
+    const QLocale numbers(QLocale::English);
+    page_label->setText(QString("Rows %1-%2 of %3").arg(numbers.toString(first + 1), numbers.toString(end), numbers.toString(total)));
+    page_previous->setEnabled(first > 0);
+    page_next->setEnabled(end < total);
+}
+
+void MainWindow::showPage(quint64 row, bool select) {
+    auto* model = qobject_cast<TraceModel*>(ui->TraceView->model());
+    if (!model || row >= model->totalRows()) return;
+
+    ui->TraceView->clearSelection();
+    const int shown = model->showRow(row);
+    if (select) {
+        ui->TraceView->selectRow(shown);
+        ui->TraceView->scrollTo(model->index(shown, 0), QAbstractItemView::PositionAtCenter);
+        ui->TraceView->setFocus();
+    } else {
+        ui->TraceView->scrollToTop();
+    }
 }
 
 // Goes to where the object comes right before (or after) the selected step, the closest such place

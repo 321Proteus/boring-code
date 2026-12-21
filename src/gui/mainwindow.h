@@ -9,6 +9,9 @@
 #include "analysis/simplify/simplifier.hpp"
 #include <QCheckBox>
 #include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QToolButton>
 #include <QListWidgetItem>
 #include <QMainWindow>
 #include <memory>
@@ -38,6 +41,8 @@ private:
     void startSimplifying();
     void setupMenu();
     void detachViews();
+    void updatePageBar();
+    void showPage(quint64 row, bool select);
     void saveProject();
     bool saveProjectAs();
     void openFile(const QString& path);
@@ -80,6 +85,11 @@ private:
     QAction* save_action = nullptr;
     QAction* save_as_action = nullptr;
     QAction* add_trace_action = nullptr;
+    QWidget* page_bar = nullptr;            // only for traces of more than one page
+    QLabel* page_label = nullptr;
+    QToolButton* page_previous = nullptr;
+    QToolButton* page_next = nullptr;
+    QLineEdit* page_row = nullptr;
     QComboBox* trace_box = nullptr;         // the traces of the project
     QComboBox* thread_box = nullptr;        // jumps to where a thread starts
 };

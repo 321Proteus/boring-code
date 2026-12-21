@@ -1,5 +1,6 @@
 #pragma once
 
+#include "row_search.hpp"
 #include <QWidget>
 #include <QAbstractItemView>
 #include <QLabel>
@@ -78,6 +79,16 @@ public:
     void setMatches(const QList<QModelIndex>& rows, int total) {
         this->rows = rows;
         this->total = total;
+        this->set = nullptr;
+        update();
+    }
+
+    // The same for the rows [first, first + total) of a set, which must stay around until other matches are set
+    void setMatches(const RowSet* set, uint64_t first, int total) {
+        this->rows.clear();
+        this->total = total;
+        this->set = set;
+        this->first = first;
         update();
     }
 
@@ -113,12 +124,19 @@ protected:
             marks.append(QRect(x, y, w, h));
         }
 
+        for (int y = 0; set && total > 0 && y < bb.height(); y++) {
+            const uint64_t from = first + (uint64_t)total * y / bb.height(), to = first + (uint64_t)total * (y + 1) / bb.height();
+            if (set->next(from, std::max(to, from + 1)) >= 0) marks.append(QRect(bb.top(), y, width(), 1));
+        }
+
         painter.drawRects(marks);
     }
 
 private:
     QList<QModelIndex> rows;
-    int total;
+    int total = 0;
+    const RowSet* set = nullptr;
+    uint64_t first = 0;
 
 };
 
@@ -216,7 +234,8 @@ private slots:
         } else {
             m_searchBar->show();
             m_searchBar->searchEdit->setFocus();
-            if (view->model() && view->model() == searchModel)
+            if (rowSearch()) markRows();
+            else if (view->model() && view->model() == searchModel)
                 scrollbar->setMatches(lastMatches, view->model()->rowCount());
         }
     }
@@ -254,6 +273,10 @@ private slots:
             : QRegularExpression();
         found.clear();
         nextCandidate = 0;
+        if (IRowSearch* source = rowSearch()) {
+            foundRows.reset(source->totalRows());
+            source->beginSearch([this](const QString& text) { return matches(text); });
+        }
         m_searchBar->matchLabel->setText("Searching...");
         searchTimer->start();
 
@@ -297,12 +320,63 @@ private:
             : text.contains(wholeRegex);
     }
 
+    // Null for a model that is searched cell by cell
+    IRowSearch* rowSearch() const {
+        return searchModel && searchModel == view->model() ? dynamic_cast<IRowSearch*>(searchModel.data()) : nullptr;
+    }
+
+    void searchRowsStep(IRowSearch* source) {
+
+        constexpr uint64_t PART = 1 << 16;
+        const uint64_t total = source->totalRows();
+
+        QElapsedTimer slice;
+        slice.start();
+
+        while ((uint64_t)nextCandidate < total) {
+            const uint64_t to = std::min<uint64_t>(nextCandidate + PART, total);
+            source->searchRows(nextCandidate, to, foundRows);
+            nextCandidate = to;
+
+            if (slice.elapsed() >= SLICE_MS && to < total) {
+                m_searchBar->matchLabel->setText(QString("Searching... %1%").arg(100 * to / total));
+                return;
+            }
+        }
+
+        searchTimer->stop();
+
+        currentRow = foundRows.next(0);
+        currentMatch = 0;
+        if (currentRow < 0) {
+            m_searchBar->matchLabel->setText("Not found");
+            return;
+        }
+
+        view->selectionModel()->blockSignals(true);
+        select();
+        view->selectionModel()->blockSignals(false);
+        view->viewport()->update();
+        markRows();
+    }
+
+    void markRows() {
+        IRowSearch* source = rowSearch();
+        if (source && currentRow >= 0 && m_searchBar->isVisible())
+            scrollbar->setMatches(&foundRows, source->firstShownRow(), view->model()->rowCount());
+    }
+
     void searchStep() {
 
         QAbstractItemModel* model = searchModel;
         if (!model || model != view->model()) {
             searchTimer->stop();
             resetResults();
+            return;
+        }
+
+        if (IRowSearch* source = rowSearch()) {
+            searchRowsStep(source);
             return;
         }
 
@@ -346,6 +420,8 @@ private:
         lastMatches.clear();
         currentMatch = 0;
         scrollbar->setMatches({}, 0);
+        foundRows.reset(0);
+        currentRow = -1;
     }
 
     void trackModel(QAbstractItemModel* model) {
@@ -354,8 +430,16 @@ private:
         if (searchModel) searchModel->disconnect(this);
         searchModel = model;
         resetResults();
+        if (IRowSearch* source = rowSearch()) rowsVersion = source->rowsVersion();
 
         auto invalidate = [this]() {
+            if (IRowSearch* source = rowSearch()) {
+                if (source->rowsVersion() == rowsVersion) {     // only another page
+                    markRows();
+                    return;
+                }
+                rowsVersion = source->rowsVersion();
+            }
             searchTimer->stop();
             candidates.clear();
             found.clear();
@@ -376,30 +460,49 @@ private:
         view->viewport()->update();
     }
 
+    // Goes to the next match, or to the previous one, starting over at the end
+    void stepRow(bool forward) {
+        if (currentRow < 0) return;
+        const int64_t count = (int64_t)foundRows.count();
+        const int64_t row = forward ? foundRows.next(currentRow + 1) : foundRows.previous(currentRow);
+        currentMatch = row < 0 ? (forward ? 0 : count - 1) : currentMatch + (forward ? 1 : -1);
+        currentRow = row >= 0 ? row : forward ? foundRows.next(0) : foundRows.previous(UINT64_MAX);
+        select();
+    }
+
     void searchNext() {
+        if (rowSearch()) return stepRow(true);
         if (lastMatches.empty()) return;
         currentMatch = (currentMatch + 1) % lastMatches.size();
         select();
     }
     
     void searchPrev() {
+        if (rowSearch()) return stepRow(false);
         if (lastMatches.empty()) return;
         currentMatch = (currentMatch - 1 + lastMatches.size()) % lastMatches.size();
         select();
     }
 
     void select() {
-        if (lastMatches.empty()) return;
+        IRowSearch* source = rowSearch();
+        if (source ? currentRow < 0 : lastMatches.empty()) return;
 
-        QModelIndex idx = lastMatches[currentMatch];
+        const QModelIndex idx = source ? view->model()->index(source->showRow(currentRow), 0) : lastMatches[currentMatch];
         if (idx.model() != view->model()) return;
         view->scrollTo(idx, QAbstractItemView::PositionAtCenter);
         view->selectionModel()->clearSelection();
         view->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
-        m_searchBar->matchLabel->setText(QString("%1/%2").arg(currentMatch+1).arg(lastMatches.size()));
+        m_searchBar->matchLabel->setText(QString("%1/%2").arg(currentMatch+1)
+            .arg(source ? (qint64)foundRows.count() : (qint64)lastMatches.size()));
     }
 
     QAbstractItemView* view;
     SearchBarWidget* m_searchBar;
-    int currentMatch;
+    qint64 currentMatch;
+
+    // For an IRowSearch
+    RowSet foundRows;
+    int64_t currentRow = -1;
+    uint64_t rowsVersion = 0;
 };

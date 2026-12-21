@@ -6,12 +6,14 @@
 #include "model/system_module.hpp"
 #include "model/view.hpp"
 #include "binary/provider.hpp"
+#include "row_search.hpp"
 #include <QAbstractItemModel>
 #include <QBrush>
 #include <QGuiApplication>
 #include <QColor>
 #include <QCursor>
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,7 +21,9 @@
 #include <QVariant>
 #include <cstdint>
 
-class TraceModel : public QAbstractTableModel {
+// Shows the trace in pages, as a table view cannot be higher than 2^31 pixels. A row number in a QModelIndex is one
+// in the page, everything called global counts from the start
+class TraceModel : public QAbstractTableModel, public IRowSearch {
     Q_OBJECT;
 public:
     TraceModel(BCDatabase* db, QObject* parent = nullptr)
@@ -27,7 +31,7 @@ public:
         
     int rowCount(const QModelIndex& parent = QModelIndex()) const override {
         if (parent.isValid()) return 0;
-        return hide_libraries ? (int)rows.size() : (int)db->trace.size();
+        return (int)std::min<uint64_t>(PAGE_ROWS, totalRows() - page_first);
     }
 
     int columnCount(const QModelIndex& parent = QModelIndex()) const override {
@@ -49,7 +53,7 @@ public:
         }
 
         if (orientation == Qt::Vertical) {
-            return section + 1;
+            return (qulonglong)(page_first + section + 1);
         }
 
         return {};
@@ -60,11 +64,13 @@ public:
         
         if (!index.isValid()) return {};
 
-        if (is_collapsed(index.row())) {
+        const uint64_t row = page_first + index.row();
+
+        if (is_collapsed(row)) {
             if (role == Qt::DisplayRole) {
-                if (index.column() == 0) return QString("... (+%1)").arg(rows[index.row()].count);
-                if (index.column() == 1) return summary(index.row());
-                if (index.column() == THREAD_COLUMN) return thread_of(step_of(index.row()));
+                if (index.column() == 0) return QString("... (+%1)").arg(rows[row].count);
+                if (index.column() == 1) return summary(row);
+                if (index.column() == THREAD_COLUMN) return thread_of(step_of(row));
                 return {};
             }
             if (role == Qt::ForegroundRole) return QBrush(QColor(130, 130, 130));
@@ -72,33 +78,12 @@ public:
             return {};
         }
 
-        const BCTraceStep e = db->trace.steps[step_of(index.row())];
+        const BCTraceStep& e = db->trace.steps[step_of(row)];
         const BCObjectId id = get_id(e);
 
-        const BCObject* obj = db->store.get(id);
-        const BCModule* mod = db->store.get_module_for_obj(*obj);
-
         if (role == Qt::DisplayRole) {
-            if (index.column() == 0) {
-                
-                const QString name = QString::fromStdString(obj->name);
-                if (const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&e))
-                    return QString("%1 (x%2)").arg(name).arg(loop->iterations);
-                return name;
-            }
-
-            else if (index.column() == 1) {
-                if (id.type() == BCObjectType::Syscall) {
-                    return "SYSCALL";
-                }
-                if (id.type() == BCObjectType::Exception) {
-                    return "EXCEPTION";
-                }
-                // else return QString::fromStdString(db->store.get_module_for_obj(*obj)->name);
-                else return QString("%1/%2/%3").arg(id.index()).arg((uint8_t)id.type()).arg(mod == nullptr ? "NULL" : mod->name);
-            }
-            else if (index.column() == 2) return segment(*obj);
-            else if (index.column() == THREAD_COLUMN) return thread_of(step_of(index.row()));
+            if (index.column() == THREAD_COLUMN) return thread_of(step_of(row));
+            return text_of(e, index.column());
         }
         if (id.type() == BCObjectType::Exception) {
             if (role == Qt::BackgroundRole) return QBrush(QColor(185, 40, 40));
@@ -112,7 +97,7 @@ public:
 
     Qt::ItemFlags flags(const QModelIndex &index) const override {
         if (!index.isValid()) return Qt::NoItemFlags;
-        if (is_collapsed(index.row())) return Qt::ItemIsEnabled;    // nothing to select or rename
+        if (is_collapsed(page_first + index.row())) return Qt::ItemIsEnabled;    // nothing to select or rename
 
         Qt::ItemFlags currentFlags = QAbstractTableModel::flags(index);
         if (index.column() == 0) currentFlags |= Qt::ItemIsEditable;
@@ -122,7 +107,7 @@ public:
     bool setData(const QModelIndex &index, const QVariant &value, int role) override {
         if (index.isValid() && role == Qt::EditRole && index.column() == 0) {
             
-            const BCTraceStep e = db->trace.steps[step_of(index.row())];
+            const BCTraceStep e = db->trace.steps[step_of(page_first + index.row())];
             const BCObjectId id = get_id(e);
             
             BCObject* obj = db->store.get(id);
@@ -141,6 +126,7 @@ public:
     void setProviders(const BCCodeProviderRegistry* registry) {
         beginResetModel();
         providers = registry;
+        version++;
         endResetModel();
     }
 
@@ -148,43 +134,60 @@ public:
     // Syscalls, exceptions and user code stay
     void setHideLibraries(bool hide) {
         if (hide == hide_libraries) return;
+        const uint64_t step = totalRows() ? step_of(page_first) : 0;
         beginResetModel();
         hide_libraries = hide;
         expanded.clear();
         build_rows();
+        page_first = page_of(global_row(step));
         endResetModel();
     }
 
     bool hidesLibraries() const { return hide_libraries; }
 
-    void expand(int row) {
-        if (!is_collapsed(row)) return;
-
-        beginResetModel();
-        expanded.insert(rows[row].step);
-        build_rows();
-        endResetModel();
-    }
+    void expand(int row) { expand_global(page_first + row); }
 
     // The first trace step a row stands for
-    uint64_t stepForRow(int row) const { return step_of(row); }
+    uint64_t stepForRow(int row) const { return step_of(page_first + row); }
 
+    // The row of a step, after going to its page and opening the run it is in
     int rowForStep(uint64_t step) {
-        if (!hide_libraries) return (int)step;
+        expand_global(global_row(step));
+        return showRow(global_row(step));
+    }
 
-        auto row = [&]() {
-            auto it = std::upper_bound(rows.begin(), rows.end(), step,
-                [](uint64_t s, const Row& r) { return s < r.step; });
-            return (int)(it - rows.begin()) - 1;
-        };
+    static constexpr uint64_t PAGE_ROWS = 50000000;
 
-        int found = row();
-        if (found >= 0 && is_collapsed(found)) {
-            expand(found);
-            found = row();
+    bool paged() const { return totalRows() > PAGE_ROWS; }
+
+    uint64_t totalRows() const override { return hide_libraries ? rows.size() : db->trace.size(); }
+    uint64_t firstShownRow() const override { return page_first; }
+    uint64_t rowsVersion() const override { return version; }
+
+    int showRow(uint64_t row) override {
+        if (page_of(row) != page_first) {
+            beginResetModel();
+            page_first = page_of(row);
+            endResetModel();
         }
-        
-        return found;
+        return (int)(row - page_first);
+    }
+
+    void beginSearch(Matcher matcher) override {
+        search_matcher = std::move(matcher);
+        const BCObjectStore& store = db->store;
+        const size_t sizes[] = { store.basic_blocks().size(), store.blocks().size(), store.loops().size(),
+            store.modules().size(), store.syscalls().size(), store.exceptions().size() };
+        for (size_t type = 0; type < object_verdicts.size(); type++) object_verdicts[type].assign(sizes[type], UNKNOWN);
+        loop_verdicts.clear();
+    }
+
+    // Threads and collapsed runs are not searched. The text of an object is only looked at the first time it comes up
+    void searchRows(uint64_t from, uint64_t to, RowSet& found) override {
+        for (uint64_t row = from; row < to; row++) {
+            if (is_collapsed(row)) continue;
+            if (step_matches(db->trace.steps[step_of(row)])) found.insert(row);
+        }
     }
 
     static constexpr int THREAD_COLUMN = 3;
@@ -201,8 +204,62 @@ private:
         bool hidden;        // a run of library steps, shown as one row
     };
 
-    bool is_collapsed(int row) const { return hide_libraries && rows[row].hidden; }
-    uint64_t step_of(int row) const { return hide_libraries ? rows[row].step : (uint64_t)row; }
+    bool is_collapsed(uint64_t row) const { return hide_libraries && rows[row].hidden; }
+    uint64_t step_of(uint64_t row) const { return hide_libraries ? rows[row].step : row; }
+    static uint64_t page_of(uint64_t row) { return row / PAGE_ROWS * PAGE_ROWS; }
+
+    uint64_t global_row(uint64_t step) const {
+        if (!hide_libraries) return step;
+        auto it = std::upper_bound(rows.begin(), rows.end(), step,
+            [](uint64_t s, const Row& r) { return s < r.step; });
+        return it == rows.begin() ? 0 : (uint64_t)(it - rows.begin()) - 1;
+    }
+
+    void expand_global(uint64_t row) {
+        if (row >= totalRows() || !is_collapsed(row)) return;
+
+        beginResetModel();
+        expanded.insert(rows[row].step);
+        build_rows();
+        endResetModel();
+    }
+
+    // The columns that are the same wherever the object runs
+    QString text_of(const BCTraceStep& step, int column) const {
+        const BCObjectId id = get_id(step);
+        const BCObject* obj = db->store.get(id);
+
+        if (column == 0) {
+            const QString name = QString::fromStdString(obj->name);
+            if (const BCLoopInstance* loop = std::get_if<BCLoopInstance>(&step))
+                return QString("%1 (x%2)").arg(name).arg(loop->iterations);
+            return name;
+        }
+
+        if (column == 1) {
+            if (id.type() == BCObjectType::Syscall) return "SYSCALL";
+            if (id.type() == BCObjectType::Exception) return "EXCEPTION";
+            const BCModule* mod = db->store.get_module_for_obj(*obj);
+            return QString("%1/%2/%3").arg(id.index()).arg((uint8_t)id.type()).arg(mod == nullptr ? "NULL" : mod->name);
+        }
+
+        return column == 2 ? segment(*obj) : QString();
+    }
+
+    enum Verdict : uint8_t { UNKNOWN, MATCH, NO_MATCH };
+
+    bool step_matches(const BCTraceStep& step) {
+        const BCObjectId* object = std::get_if<BCObjectId>(&step);
+        Verdict& verdict = object
+            ? object_verdicts[(size_t)object->type()][object->index()]
+            : loop_verdicts[((uint64_t)std::get<BCLoopInstance>(step).loop_id << 32) | std::get<BCLoopInstance>(step).iterations];
+
+        if (verdict == UNKNOWN) {
+            const bool match = search_matcher(text_of(step, 0)) || search_matcher(text_of(step, 1)) || search_matcher(text_of(step, 2));
+            verdict = match ? MATCH : NO_MATCH;
+        }
+        return verdict == MATCH;
+    }
 
     bool is_library(BCObjectId id) {
         auto cached = library_cache.find(id.raw);
@@ -238,6 +295,7 @@ private:
     }
 
     void build_rows() {
+        version++;
         rows.clear();
         summaries.clear();
         if (!hide_libraries) return;
@@ -274,7 +332,7 @@ private:
         QGuiApplication::restoreOverrideCursor();
     }
 
-    QString summary(int row) const {
+    QString summary(uint64_t row) const {
         auto cached = summaries.find(row);
         if (cached != summaries.end()) return cached->second;
 
@@ -306,5 +364,11 @@ private:
     std::vector<Row> rows;                              // only when hiding libraries
     std::unordered_set<uint64_t> expanded;              // first steps of the runs shown in full
     std::unordered_map<uint64_t, bool> library_cache;
-    mutable std::unordered_map<int, QString> summaries;
+    mutable std::unordered_map<uint64_t, QString> summaries;
+
+    uint64_t page_first = 0;                            // global row of the first one shown
+    uint64_t version = 0;
+    Matcher search_matcher;
+    std::array<std::vector<Verdict>, 6> object_verdicts;    // by type and index
+    std::unordered_map<uint64_t, Verdict> loop_verdicts;    // by loop and iterations
 };

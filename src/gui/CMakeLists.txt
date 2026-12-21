@@ -21,6 +21,7 @@ set(APP_QT_SOURCES
     mainwindow.ui
 
     panel.hpp
+    row_search.hpp
     view_actions.hpp
     featured_panel.hpp
     address_panel.hpp
