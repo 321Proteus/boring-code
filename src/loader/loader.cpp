@@ -190,49 +190,57 @@ BCTrace build_chains(BCDatabase& db, std::vector<BCObjectId> flat, const std::ve
 
 BCTrace deloop(BCDatabase& db, BCTrace t, BCStatusViewModel& sv) {
     sv.setup_job("Collapsing loops", MAX_LOOP_SIZE * 100);
-    for (int s=1;s<=MAX_LOOP_SIZE;s++) {
-        std::vector<BCStep> flat = to_steps(t);
-        BCTrace stage;
-        const uint64_t n = flat.size();
-        stage.steps.reserve(n);
-        int i = 0;
-        const BCStep* data = flat.data();
-        uint64_t next_report = 0;
+
+    // Every pass rewrites the list in place, as collapsing never makes it longer
+    std::vector<BCStep> steps = to_steps(t);
+    std::vector<BCThreadSpan> threads = std::move(t.threads);
+    t = BCTrace();
+
+    for (size_t s = 1; s <= (size_t)MAX_LOOP_SIZE; s++) {
+        const size_t n = steps.size();
+        BCStep* data = steps.data();
+        size_t i = 0;
+        size_t out = 0;
+        size_t next_report = 0;
+
+        auto keep_until = [&](size_t to) {
+            if (out == i) out = i = to;
+            else while (i < to) data[out++] = data[i++];
+        };
 
         // A loop does not reach from one thread into the next
-        for (size_t span = 0; span < t.threads.size(); span++) {
-            stage.threads.push_back({ t.threads[span].thread, stage.size() });
-            const int end = (int)t.span_end(span);
+        for (size_t span = 0; span < threads.size(); span++) {
+            const size_t end = span + 1 < threads.size() ? threads[span + 1].begin : n;
+            threads[span].begin = out;
 
             while (i < end) {
-                if (i + 2*s <= end &&
-                    memcmp(data + i, data + i+s, s * sizeof(BCStep)) == 0) {
-                    int is = i;
-                    int ic = 1;
-                    while (i + (ic+1)*s <= end &&
-                        memcmp(data+is, data + i + ic*s, s * sizeof(BCStep)) == 0) ic++;
-                    if (ic >= MIN_LOOP_THRESHOLD) {
-                        auto res = db.store.insert_loop("", data+is, data+is+s);
-                        stage.push_loop(res.id, ic);
-                    } else {
-                        for (int iter=0;iter<ic;iter++) { 
-                            for (int j=0;j<s;j++) stage.push_step(data[is+j]);
-                        }
-                    }
-                    i += ic * s;
+                size_t same = i;
+                while (same + s < end && data[same] == data[same + s]) same++;
+
+                const size_t count = 1 + (same - i) / s;
+                if (count >= (size_t)MIN_LOOP_THRESHOLD) {
+                    auto res = db.store.insert_loop("", data + i, data + i + s);
+                    data[out++] = { res.id, (uint32_t)count };
+                    i += count * s;
+                } else if (count > 1) {
+                    keep_until(i + count * s);
                 } else {
-                    stage.push_step(data[i]);
-                    i++;
+                    keep_until(std::min(same + 1, end));    // no repeat can start before the difference
                 }
-                if ((uint64_t)i >= next_report) {
+
+                if (i >= next_report) {
                     sv.update_job_progress((s - 1) * 100 + 100ull * i / n);
                     next_report = i + n / 100 + 1;
                 }
             }
         }
-        std::vector<BCStep>().swap(flat);
-        t = std::move(stage);
+        steps.resize(out);
     }
+
+    t.threads = std::move(threads);
+    t.steps.reserve(steps.size());
+    for (const BCStep& step : steps) t.push_step(step);
+
     sv.update_job_progress(MAX_LOOP_SIZE * 100);
     printf("Found %zu loops and compressed down to %zu lines of trace\n", db.store.loops().size(), t.size());
     return t;

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "model/syscall.hpp"
+#include "util/hash.hpp"
 
 enum class BCObjectType : uint8_t { BasicBlock, Block, Loop, Module, Syscall, Exception };
 
@@ -31,7 +32,7 @@ struct BCObjectId {
 namespace std {
     template<> struct hash<BCObjectId> {
         size_t operator()(const BCObjectId& id) const noexcept {
-            return hash<uint64_t>{}( id.raw );
+            return BCIntHash{}(id.raw);
         }
     };
 }

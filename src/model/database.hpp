@@ -135,7 +135,7 @@ private:
     std::vector<std::unique_ptr<BCSyscall>>     syscalls_;
     std::vector<std::unique_ptr<BCException>>   exceptions_;
 
-    std::unordered_map<BCAddr, uint32_t>                basic_blocks_addrs_;
+    std::unordered_map<BCAddr, uint32_t, BCIntHash>     basic_blocks_addrs_;
     std::unordered_map<std::string, BCObjectId>         names_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> loop_hashes_;
     std::unordered_map<uint32_t, BCSyscallDef>          syscall_defs_;

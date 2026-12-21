@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdbool.h>
+#include <functional>
 #include <string>
 
 const uint64_t MOD = (1ULL << 61) - 1;
@@ -12,6 +13,17 @@ inline uint64_t modm(uint64_t a) {
     if (a >= MOD) a -= MOD;
     return a;
 }
+
+struct BCIntHash {
+    size_t operator()(uint64_t key) const noexcept {
+#ifdef _MSC_VER
+        key *= 0x9E3779B97F4A7C15ull;
+        return (size_t)(key ^ (key >> 32));
+#else
+        return std::hash<uint64_t>{}(key);
+#endif
+    }
+};
 
 template <typename Iterator>
 uint64_t hash_window(Iterator begin, Iterator end) {
