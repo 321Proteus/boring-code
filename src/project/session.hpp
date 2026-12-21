@@ -105,14 +105,14 @@ public:
         load_trace_only(path, sv);
         if (occupied) return;
 
-        sv.setup_job("Saving the project", 1);
+        sv.setup_job("Saving the project", 1000);
         try {
-            write_project(project_file, false);
+            write_project(project_file, false, [&sv](uint64_t done) { sv.update_job_progress(done); });
         } catch (const std::exception& e) {
             sv.show_error("Failed to save a project to " + project_file + " (" + e.what()
                 + "). Please choose another location using the save button or Ctrl+S");
         }
-        sv.update_job_progress(1);
+        sv.update_job_progress(1000);
     }
 
     void load_trace_only(const std::string& path, BCStatusViewModel& sv) {
@@ -178,7 +178,7 @@ public:
         project = BCProject::open(path);
     }
 
-    void write_project(const std::string& path, bool embed) {
+    void write_project(const std::string& path, bool embed, const BCSaveProgress& progress = {}) {
         if (!database) throw std::runtime_error("Nothing is loaded");
         
         BCTraceSource source;
@@ -189,7 +189,7 @@ public:
         }
 
         project = BCProject::create(path, *database,
-            make_content(trace_name, *database, own_rules, module_files, source, embed));
+            make_content(trace_name, *database, own_rules, module_files, source, embed), progress);
         trace_id = project->traces().front().first;
     }
 

@@ -353,7 +353,8 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
     }
 
     content.traces.push_back(std::move(fresh));
-    project.replace(c, content);
+    sv.setup_job("Saving the project", 1000);
+    project.replace(c, content, [&sv](uint64_t done) { sv.update_job_progress(done); });
     stats.trace_id = project.traces().back().first;
     return stats;
 }

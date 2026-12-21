@@ -3,6 +3,7 @@
 #include "binary/direct.hpp"
 #include "model/database.hpp"
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -97,6 +98,9 @@ struct BCFileEntry {
 
 class BCProject;
 
+// Told how much of a project is written, in thousandths. Called on the thread that saves
+using BCSaveProgress = std::function<void(uint64_t)>;
+
 // Content for a project of one trace that was loaded from a file
 BCProjectContent make_content(const std::string& trace_name, const BCDatabase& db, const std::string& rules,
     const BCModuleFiles& files, const BCTraceSource& source, bool embed);
@@ -113,7 +117,7 @@ class BCProject {
 public:
     // Writes a new project, replacing a project (but no other file) that is already at path
     static std::unique_ptr<BCProject> create(const std::string& path, const BCDatabase& db,
-        const BCProjectContent& content);
+        const BCProjectContent& content, const BCSaveProgress& progress = {});
     static std::unique_ptr<BCProject> open(const std::string& path);
 
     ~BCProject();
@@ -139,7 +143,7 @@ public:
     // All of it, to change it
     BCProjectImage read_image(BCStatusViewModel& sv) const;
     // Writes the image over the project, which stays open
-    void replace(const BCDatabase& db, const BCProjectContent& content);
+    void replace(const BCDatabase& db, const BCProjectContent& content, const BCSaveProgress& progress = {});
 
     // Writes all of the project to another file, which is replaced if it is a project
     void copy_to(const std::string& target) const;
@@ -152,7 +156,7 @@ public:
 
 private:
     BCProject(const std::string& path, int flags);
-    void write(const BCDatabase& db, const BCProjectContent& content);
+    void write(const BCDatabase& db, const BCProjectContent& content, const BCSaveProgress& progress);
     BCProjectImage read(BCStatusViewModel& sv, int64_t layout, BCModuleFiles* files) const;
 
     sqlite3* db_ = nullptr;
