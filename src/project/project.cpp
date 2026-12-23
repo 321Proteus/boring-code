@@ -362,6 +362,19 @@ BCProject::BCProject(const std::string& path, int flags) : path_(path) {
         throw std::runtime_error("Cannot open " + path + ": " + message);
     }
     sqlite3_busy_timeout(db_, 2000);
+    data_version_ = current_data_version();
+}
+
+int64_t BCProject::current_data_version() const {
+    Statement version(db_, "PRAGMA data_version");
+    return version.step() ? version.integer(0) : 0;
+}
+
+bool BCProject::changed_elsewhere() {
+    const int64_t now = current_data_version();
+    const bool changed = now != data_version_;
+    data_version_ = now;
+    return changed;
 }
 
 BCProject::~BCProject() {

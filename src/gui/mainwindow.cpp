@@ -12,6 +12,7 @@
 #include "view.hpp"
 #include "worker.hpp"
 #include "modules_dialog.hpp"
+#include "mcp_dialog.hpp"
 #include "trace_model.hpp"
 #include "project/session.hpp"
 #include "model/view.hpp"
@@ -21,6 +22,9 @@
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QLabel>
+#include <QPushButton>
+#include <QStatusBar>
 #include <QInputDialog>
 #include <QLocale>
 #include <QRegularExpression>
@@ -243,6 +247,85 @@ void MainWindow::setupMenu() {
     add_trace_action = file->addAction("&Add trace to project...");
     add_trace_action->setEnabled(false);
     connect(add_trace_action, &QAction::triggered, this, &MainWindow::addTrace);
+
+    QMenu* tools = ui->menubar->addMenu("&Tools");
+
+    agent_copy_action = tools->addAction("Save a &copy for an agent...");
+    agent_copy_action->setToolTip("Writes a copy of the project that an AI agent can work on, leaving this one as it is");
+    agent_copy_action->setEnabled(false);
+    connect(agent_copy_action, &QAction::triggered, this, &MainWindow::saveCopyForAgent);
+
+    mcp_action = tools->addAction("&MCP server for AI agents...");
+    mcp_action->setEnabled(false);
+    connect(mcp_action, &QAction::triggered, this, &MainWindow::showMcpSetup);
+
+    // When an agent (or anything else) changes the project file, this offers to open it again
+    project_watcher = new QFileSystemWatcher(this);
+    project_changed_timer = new QTimer(this);
+    project_changed_timer->setSingleShot(true);
+    project_changed_timer->setInterval(500);
+    connect(project_watcher, &QFileSystemWatcher::fileChanged, this, [this]() {
+        watchProject();     // a file that was replaced is not watched any more
+        project_changed_timer->start();
+    });
+    connect(project_changed_timer, &QTimer::timeout, this, &MainWindow::projectChangedOnDisk);
+
+    reload_bar = new QWidget(this);
+    auto* bar = new QHBoxLayout(reload_bar);
+    bar->setContentsMargins(4, 0, 4, 0);
+    bar->addWidget(new QLabel("The project was changed by another program."));
+    auto* reload = new QPushButton("Reload", reload_bar);
+    bar->addWidget(reload);
+    ui->statusbar->addPermanentWidget(reload_bar);
+    reload_bar->hide();
+    connect(reload, &QPushButton::clicked, this, [this]() {
+        if (!session.project || loading) return;
+        reload_bar->hide();
+        loadTraceAsync(QString::fromStdString(session.project->path()), BCWorker::LoadMode::SelectTrace, {}, session.trace_id);
+    });
+}
+
+void MainWindow::watchProject() {
+    const QStringList watched = project_watcher->files();
+    if (!watched.isEmpty()) project_watcher->removePaths(watched);
+    if (session.project) project_watcher->addPath(QString::fromStdString(session.project->path()));
+}
+
+void MainWindow::projectChangedOnDisk() {
+    if (!session.project || loading) return;
+    // Our own writes do not count, only those of another connection
+    if (session.project->changed_elsewhere()) reload_bar->show();
+}
+
+void MainWindow::showMcpSetup() {
+    if (!session.project) return;
+    McpDialog(QString::fromStdString(session.project->path()), this).exec();
+}
+
+// The agent gets a copy to work on, and this window stays on the original
+void MainWindow::saveCopyForAgent() {
+    if (!session.project) return;
+
+    const QFileInfo original(QString::fromStdString(session.project->path()));
+    const QString start = original.dir().filePath(original.completeBaseName() + "_agent.bcproj");
+    QString path = QFileDialog::getSaveFileName(this, "Save a copy for an agent", start, "BoringCode projects (*.bcproj)");
+    if (path.isEmpty()) return;
+    if (!path.endsWith(".bcproj")) path += ".bcproj";
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString error;
+    try {
+        session.project->copy_to(path.toStdString());
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    QApplication::restoreOverrideCursor();
+
+    if (!error.isEmpty()) {
+        session.status_view->show_error(error.toStdString());
+        return;
+    }
+    McpDialog(path, this).exec();
 }
 
 void MainWindow::addTrace() {
@@ -284,6 +367,8 @@ void MainWindow::refreshTraceBox() {
         trace_box->hide();
     }
     add_trace_action->setEnabled(session.project != nullptr);
+    mcp_action->setEnabled(session.project != nullptr);
+    agent_copy_action->setEnabled(session.project != nullptr);
 }
 
 // Asks where to put the project, and goes on working on it there. Returns whether it did
@@ -309,6 +394,8 @@ bool MainWindow::saveProjectAs() {
     }
     setWindowTitle("BoringCode - " + QFileInfo(path).fileName());
     refreshTraceBox();
+    watchProject();
+    reload_bar->hide();
     return true;
 }
 
@@ -702,6 +789,7 @@ void MainWindow::loadTraceAsync(QString path, BCWorker::LoadMode mode, QString f
             }
             
             refreshTraceBox();
+            watchProject();
             ui->ProgressBar->setValue(0);
             ui->ProgressText->setText("Idle");
             loading = false;
@@ -750,6 +838,8 @@ void MainWindow::loadTraceAsync(QString path, BCWorker::LoadMode mode, QString f
             save_action->setEnabled(true);
             save_as_action->setEnabled(true);
             refreshTraceBox();
+            watchProject();
+            reload_bar->hide();
             setWindowTitle(session.project ? "BoringCode - " + QFileInfo(QString::fromStdString(session.project->path())).fileName()
                 : QString("BoringCode"));
             featured_panel->setEntries(*session.database, session.featured);

@@ -152,6 +152,10 @@ public:
     void set_name(BCObjectId id, const std::string& name);
     void set_comment(BCLocation location, const std::string& text);   // empty text removes it
 
+    // Whether another program (or connection) has written to the project since this was last asked, or since it
+    // was opened. Writes through this object do not count
+    bool changed_elsewhere();
+
     const std::string& path() const { return path_; }
 
 private:
@@ -159,6 +163,9 @@ private:
     void write(const BCDatabase& db, const BCProjectContent& content, const BCSaveProgress& progress);
     BCProjectImage read(BCStatusViewModel& sv, int64_t layout, BCModuleFiles* files) const;
 
+    int64_t current_data_version() const;
+
     sqlite3* db_ = nullptr;
     std::string path_;
+    int64_t data_version_ = 0;
 };

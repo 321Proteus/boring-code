@@ -12,6 +12,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QToolButton>
+#include <QFileSystemWatcher>
+#include <QTimer>
 #include <QListWidgetItem>
 #include <QMainWindow>
 #include <memory>
@@ -34,6 +36,7 @@ public:
     void addTraceFile(const QString& file);
     void showImported(const BCImportStats& stats);
     void refreshTraceBox();
+    void watchProject();
 
 private:
     void setupShortcuts();
@@ -45,6 +48,9 @@ private:
     void showPage(quint64 row, bool select);
     void saveProject();
     bool saveProjectAs();
+    void showMcpSetup();
+    void saveCopyForAgent();
+    void projectChangedOnDisk();
     void openFile(const QString& path);
     void commentOn(QListWidgetItem* item);
     void showSimplified(const BCSimplified& result, const QStringList& notes);
@@ -92,5 +98,10 @@ private:
     QLineEdit* page_row = nullptr;
     QComboBox* trace_box = nullptr;         // the traces of the project
     QComboBox* thread_box = nullptr;        // jumps to where a thread starts
+    QFileSystemWatcher* project_watcher = nullptr;
+    QTimer* project_changed_timer = nullptr;    // lets a burst of writes finish
+    QWidget* reload_bar = nullptr;              // in the status bar, when another program changed the project
+    QAction* mcp_action = nullptr;
+    QAction* agent_copy_action = nullptr;
 };
 #endif // MAINWINDOW_H

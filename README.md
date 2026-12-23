@@ -18,6 +18,9 @@ A loaded trace can be saved as a `.bcproj` file (**File > Save as project** in t
   - Fix the build system - BoringCode was originally intended to generate traces on Windows and analyze them on Linux and therefore the builds feel chaotic at this point
   - Target BoringCode as an IDA/Ghidra plugin
 
+## Working with AI agents (MCP)
+`BoringCodeMCP <project.bcproj> [--write]` serves a project to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io/) on stdin/stdout. It can read the traces, blocks, loops, code and comments of every trace in the project, and with `--write` it can also rename blocks and write comments. The agent works on the project file by itself, so close it in the GUI first, or give the agent a copy. In the GUI, *Tools > MCP server for AI agents...* shows the command to paste into the agent's settings and *Save a copy for an agent...* makes the copy. The GUI offers to reload the project when an agent changes it.
+
 ## Dependencies
   - BoringTool deps:
     - [DynamoRIO](https://dynamorio.org/)
@@ -25,6 +28,7 @@ A loaded trace can be saved as a `.bcproj` file (**File > Save as project** in t
     - [Qt6](https://www.qt.io/)
     - [capstone](https://www.capstone-engine.org/)
     - [SQLite](https://sqlite.org/)
+    - [nlohmann/json](https://github.com/nlohmann/json)
   - Common deps:
     - [zlib](https://www.zlib.net/)
 
@@ -35,10 +39,10 @@ To build, run `build.(sh/bat) <target> [--rebuild]`, where the target is the des
 
 NOTE: After configuring and building, the command updates the clangd configuration by copying `.clangd-template` and appending the respective `compilationDatabase` to the config file, which resets the clangd server (in case it didn't refresh automatically, you can use Ctrl+Shift+P > "Restart Language Server" in VS Code). On Windows, it also sets MSVC environmental variables by running the matching `vcvars.bat`. **TL;DR: `.clangd` is not the place for saving configs, `.clangd_template` is!** 
 
-On Linux, dependencies can be quickly fetched by installing `qtcreator` (recommended, but `qt6-base-dev` should be enough), `dynamorio`, `pkgconf`, `libcapstone-dev`, `libsqlite3-dev` and `zlib` from your favourite package manager.
+On Linux, dependencies can be quickly fetched by installing `qtcreator` (recommended, but `qt6-base-dev` should be enough), `dynamorio`, `pkgconf`, `libcapstone-dev`, `libsqlite3-dev`, `nlohmann-json` and `zlib` from your favourite package manager.
 
 On Windows, we recommend downloading:
   - Qt using the [community installer](https://www.qt.io/development/download-qt-installer-oss)
-  - `pkgconf`, `capstone`, `sqlite3` and `zlib` from [vcpkg](https://vcpkg.io/) (**Remember to fetch from both `x86-windows` and `x64-windows` triplets!**)
+  - `pkgconf`, `capstone`, `sqlite3`, `nlohmann-json` and `zlib` from [vcpkg](https://vcpkg.io/) (**Remember to fetch from both `x86-windows` and `x64-windows` triplets!**)
   - DynamoRIO from their [releases page](https://dynamorio.org/page_releases.html)
 The default dependency paths are listed as variables in `build.bat` - you can follow or change them to match your real locations.

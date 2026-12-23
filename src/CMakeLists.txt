@@ -20,6 +20,7 @@ add_subdirectory(binary)
 add_subdirectory(analysis)
 add_subdirectory(project)
 add_subdirectory(cli)
+add_subdirectory(mcp)
 
 if (CMAKE_SIZEOF_VOID_P EQUAL 8)
     add_subdirectory(gui)
