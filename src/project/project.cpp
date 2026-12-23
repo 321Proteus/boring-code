@@ -320,6 +320,13 @@ BCTraceSource fingerprint_of(const std::string& path) {
     return source;
 }
 
+std::shared_ptr<MappedFile> open_image_file(const BCImageFile& file) {
+    if (!file.has_crc) return nullptr;
+    if (!file.data.empty()) return std::make_shared<MappedFile>(unpack(file.data));
+    const std::string where = find_again(file.origin, file.path, file.crc);
+    return where.empty() ? nullptr : std::make_shared<MappedFile>(where);
+}
+
 BCImageFile make_image_file(const BCModule& module, const MappedFile* file, bool embed) {
     BCImageFile stored;
     stored.name = module.name;
@@ -709,22 +716,17 @@ BCProjectImage BCProject::read(BCStatusViewModel& sv, int64_t layout, BCModuleFi
 
             const BCImageFile& f = stored->second;
             try {
-                std::shared_ptr<MappedFile> file;
-                if (!f.data.empty()) {
-                    file = std::make_shared<MappedFile>(unpack(f.data));
-                } else {
-                    std::string where = find_again(f.origin, f.path, f.crc);
-                    bool changed = false;
-                    if (where.empty()) {
-                        // Any file is better than none, but the code may not be what was traced
-                        for (const std::string& candidate : { f.origin, f.path })
-                            if (!candidate.empty() && std::filesystem::exists(candidate)) { where = candidate; changed = true; break; }
-                    }
+                std::shared_ptr<MappedFile> file = open_image_file(f);
+                if (!file) {
+                    // Any file is better than none, but the code may not be what was traced
+                    std::string where;
+                    for (const std::string& candidate : { f.origin, f.path })
+                        if (!candidate.empty() && std::filesystem::exists(candidate)) { where = candidate; break; }
                     if (where.empty()) {
                         sv.show_error(f.path + " is missing, its code is not available");
                     } else {
                         file = std::make_shared<MappedFile>(where);
-                        if (changed) sv.show_error(where + " has changed since the project was saved, its code may be wrong");
+                        sv.show_error(where + " has changed since the project was saved, its code may be wrong");
                     }
                 }
                 if (file) (*files)[(uint32_t)id] = std::move(file);

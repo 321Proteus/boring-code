@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -57,12 +58,32 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
 
     BCParsedTrace parsed = parse_trace(path, sv);
     BCDatabase& p = parsed.db;
-    if (p.crc_hash != c.crc_hash || p.x64 != c.x64)
-        throw std::runtime_error("This trace is of another executable than the project's");
+    if (p.x64 != c.x64) throw std::runtime_error("This trace is of another executable than the project's");
     if (parsed.steps.empty()) throw std::runtime_error("The trace has no steps");
 
     BCModuleFiles files;
     resolve_modules(path, p, sv, &files);   // the providers are not needed
+
+    // Files are the same when their images are, see image_crc. Those of the project are read when first asked for
+    std::map<int64_t, std::optional<uint32_t>> project_images;
+    auto project_image = [&](int64_t id) -> std::optional<uint32_t> {
+        auto known = project_images.find(id);
+        if (known != project_images.end()) return known->second;
+        std::optional<uint32_t> crc;
+        if (const std::shared_ptr<MappedFile> file = open_image_file(content.files.at(id))) crc = image_crc(*file);
+        project_images[id] = crc;
+        return crc;
+    };
+
+    // The program: the same file, or one that loads the same image (another signature, overlay, symbols...)
+    if (p.crc_hash != c.crc_hash) {
+        const BCModule* main = nullptr;
+        for (const auto& m : p.store.modules()) if (!main || m->index < main->index) main = m.get();
+        auto main_file = main ? files.find(main->file_index) : files.end();
+        const bool same = main_file != files.end() && !content.files.empty()
+            && project_image(content.files.begin()->first) == image_crc(*main_file->second);
+        if (!same) throw std::runtime_error("This trace is of another executable than the project's");
+    }
 
     BCImportStats stats;
     BCImageTrace fresh;
@@ -99,6 +120,18 @@ BCImportStats import_trace(BCProject& project, const std::string& path, BCStatus
             if (has_crc && f.has_crc && f.crc == crc) {
                 file_id = id;
                 break;
+            }
+        }
+
+        // Another file with the same image, such as the program with another signature or stripped
+        if (file_id < 0 && has_crc) {
+            const uint32_t image = image_crc(*found->second);
+            for (const auto& [id, f] : content.files) {
+                if (f.has_crc && project_image(id) == image) {
+                    file_id = id;
+                    stats.files_same_image++;
+                    break;
+                }
             }
         }
 

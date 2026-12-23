@@ -79,7 +79,11 @@ public:
         custom.clear();
         for (const QString& name : names) {
             QToolButton* b = makeFilter(name, "Picked by the rules of this category\nRight click: show only this");
-            b->setChecked(!off.contains(name));
+            {
+                // The rows are not filled yet, so no filtering now: applyFilter runs once they are
+                QSignalBlocker blocker(b);
+                b->setChecked(!off.contains(name));
+            }
             customBar->addWidget(b);
             custom.push_back({ name, b });
         }

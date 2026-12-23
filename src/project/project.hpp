@@ -83,6 +83,10 @@ inline BCAddr canonical_start(int64_t module) { return 0xF000000000000000ull + (
 // if it could not be found again, and also if embed is set and it is not a system library
 BCImageFile make_image_file(const BCModule& module, const MappedFile* file, bool embed);
 
+// The bytes of a module file of a project: the copy it holds, or the file on disk if that is still the one the
+// project was made with. Null if neither is available. Throws if the held copy is corrupted
+std::shared_ptr<MappedFile> open_image_file(const BCImageFile& file);
+
 // A module file of a project and whether the project holds it
 struct BCFileEntry {
     int64_t id;

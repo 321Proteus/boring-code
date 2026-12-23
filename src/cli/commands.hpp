@@ -423,6 +423,8 @@ public:
                 << "Syscalls:     " << s.syscalls << ", exceptions: " << s.exceptions << std::endl;
             if (s.files_referenced)
                 std::cout << s.files_referenced << " new module file(s) are only referenced, not held by the project (see modules)" << std::endl;
+            if (s.files_same_image)
+                std::cout << s.files_same_image << " module file(s) differ from the project's but load the same image (they differ only in parts that are not loaded), and count as the same" << std::endl;
         } catch (const std::exception& e) {
             std::cerr << "Error: " << e.what() << std::endl;
             return 0x8;

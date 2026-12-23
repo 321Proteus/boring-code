@@ -35,6 +35,13 @@ private:
     std::vector<uint8_t> owned_;
 };
 
+// CRC32 of what a loader maps from the file, so that two files differing only in parts that are not loaded have
+// the same image. For a PE: the headers, without the checksum and the certificate table entry, and the raw data of
+// every section (not: the signature, the checksum, data appended after the sections). For an ELF: the program
+// headers and the PT_LOAD segments, with the ELF header's section header fields and the SFrame stack trace data
+// left out (not: section headers, symbols, debug info, appended data). Any other file is all image
+uint32_t image_crc(const MappedFile& file);
+
 struct BCFileSection {
     uint64_t va;
     uint32_t offset;

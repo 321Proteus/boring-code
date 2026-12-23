@@ -881,6 +881,10 @@ void MainWindow::showImported(const BCImportStats& s) {
         text += QString("\n\n%1 new module file(s) are only referenced from where they were found, "
             "not held by the project. Use Save project (Ctrl+S) to keep them in it.").arg(s.files_referenced);
 
+    if (s.files_same_image)
+        text += QString("\n\n%1 module file(s) differ from the project's but load the same image "
+            "(they differ only in parts that are not loaded, such as a signature or symbols), so their code is the same as in the other traces.").arg(s.files_same_image);
+
     QMessageBox::information(this, "Trace imported", text);
 }
 
